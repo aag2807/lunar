@@ -22,6 +22,17 @@ whose timings vary by about 10-20% run to run.
 | encode within 1.25x of lunajson | twitter 1.11-1.20x, citm 1.05-1.56x, canada 2.1-2.3x | **missed on canada**, met on twitter, borderline on citm |
 | typed load within 2x of plain decode | 1.6-1.9x | met |
 
+The first CI run (GitHub's `ubuntu-latest`, 30 November 2026), lunar's time
+over lunajson's, Lua 5.3 / 5.4:
+
+| | twitter | citm_catalog | canada |
+|---|---|---|---|
+| decode | 1.73x / 1.77x | 1.80x / 1.76x | 1.46x / 1.49x |
+| encode | 1.09x / 1.19x | 1.08x / 1.11x | 2.12x / 2.13x |
+
+Decode is 2.1-2.2x faster than rxi on twitter there, and typed load 1.6x
+plain decode.
+
 ## Why the misses, from profiling
 
 Profiled with a debug-hook sampler and timings of the parts.

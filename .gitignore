@@ -10,6 +10,7 @@
 !tests/**/testdata/**/*.lua
 !tests/luacompat/**/*.lua
 !tests/stdlib/**/*.lua
+!bench/**/*.lua
 
 # Test files (root directory only)
 /*test*.lunar

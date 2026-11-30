@@ -344,7 +344,11 @@ func (t *BooleanLiteralType) IsAssignableTo(other Type) bool {
 	if _, isUnknown := other.(*UnknownType); isUnknown {
 		return true
 	}
-	// Boolean literal is assignable to boolean type
+	// Boolean literal is assignable to boolean type, and to what a type
+	// guard returns, a boolean too.
+	if _, isGuard := other.(*TypeGuardType); isGuard {
+		return true
+	}
 	if _, isBoolean := other.(*BooleanType); isBoolean {
 		return true
 	}
@@ -1512,6 +1516,15 @@ func (t *NamespaceType) Equals(other Type) bool {
 	return t.Name == otherNs.Name
 }
 func (t *NamespaceType) IsAssignableTo(other Type) bool {
+	// A namespace is a table of its members at run time: print(json) and
+	// local m: any = json hold it as one.
+	switch o := other.(type) {
+	case *AnyType, *UnknownType:
+		return true
+	case *TableType:
+		_, anyValue := o.ValueType.(*AnyType)
+		return anyValue && String.IsAssignableTo(o.KeyType)
+	}
 	return t.Equals(other)
 }
 

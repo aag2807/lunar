@@ -1,11 +1,921 @@
+local decode, tryDecode, events, encode, tryEncode, array, object, isNull, isArray, isObject, isString, isNumber, isBoolean
+
 local core = require("lunar._core")
+
+local byte, char, find, sub, format, rep, gsub = string.byte, string.char, string.find, string.sub, string.format, string.rep, string.gsub
+
+local concat, sort, insert = table.concat, table.sort, table.insert
+
+local mathtype, huge = math.type, math.huge
+
+local utf8char, utf8len, utf8codes = utf8.char, utf8.len, utf8.codes
+
+local setmetatable, getmetatable, rawequal, rawget = setmetatable, getmetatable, rawequal, rawget
+
+local tostring, tonumber, pairs, next, pcall, error, select = tostring, tonumber, pairs, next, pcall, error, select
 
 local version = "@LUNAR_VERSION@"
 
+local nullValue = core.null
+
+local arrayMt = core.arrayMt
+
+local objectMt = core.objectMt
+
 local null = core.null
+
+local arrayMt = core.arrayMt
+
+local objectMt = core.objectMt
+
+local DEFAULT_DEPTH = 1000
+
+local DEFAULT_BYTES = 64 * 1024 * 1024
+
+local STRING_STOP = "[\"\\" .. char(0) .. "-" .. char(31) .. "]"
+
+local HIGH_BYTE = "[" .. char(128) .. "-" .. char(255) .. "]"
+
+local SURROGATE_UTF8 = char(237) .. "[" .. char(160) .. "-" .. char(191) .. "]"
+
+local function position(text, offset)
+    local line, lineStart = 1, 1
+    local i = find(text, "\n", 1, true)
+    while i and i < offset do
+        line = line + 1
+        lineStart = i + 1
+        i = find(text, "\n", i + 1, true)
+    end
+    return line, offset - lineStart + 1
+end
+
+local function failAt(code, message, text, offset)
+    local line, column = position(text, offset)
+    local err = core.newError(code, format("%s at line %d, column %d", message, line, column))
+    err.offset = offset
+    err.line = line
+    err.column = column
+    core.raise(err)
+end
+
+local function expected(what, text, pos)
+    if pos > # text then
+        failAt("unexpected-end", "expected " .. what .. " but the text ended", text, # text + 1)
+    end
+    local found = sub(text, pos, pos)
+    if byte(found) < 32 or byte(found) > 126 then
+        found = format("byte 0x%02X", byte(found))
+    else
+        found = "'" .. found .. "'"
+    end
+    failAt("unexpected-char", "expected " .. what .. ", found " .. found, text, pos)
+end
+
+local function skipSpace(text, pos, relaxed)
+    while true do
+        local c = byte(text, pos)
+        if c == 32 or c == 9 or c == 10 or c == 13 then
+            local _, last = find(text, "^[ \t\r\n]*", pos)
+            pos = last + 1
+            c = byte(text, pos)
+        end
+        if not relaxed or c ~= 47 then
+            return pos
+        end
+        local c2 = byte(text, pos + 1)
+        if c2 == 47 then
+            local nl = find(text, "\n", pos + 2, true)
+            if not nl then
+                return # text + 1
+            end
+            pos = nl + 1
+        elseif c2 == 42 then
+            local _, close = find(text, "*/", pos + 2, true)
+            if not close then
+                failAt("unexpected-end", "a /* comment is not closed", text, # text + 1)
+            end
+            pos = close + 1
+        else
+            return pos
+        end
+    end
+end
+
+local function checkUtf8(slice, text, offset)
+    if find(slice, HIGH_BYTE) and (not utf8len(slice) or find(slice, SURROGATE_UTF8)) then
+        failAt("invalid-utf8", "a string holds bytes that are not UTF-8", text, offset)
+    end
+end
+
+local ESCAPES = {[34] = "\"", [92] = "\\", [47] = "/", [98] = "\008", [102] = "\012", [110] = "\n", [114] = "\r", [116] = "\t"}
+
+local function hex4(text, pos)
+    local digits = sub(text, pos, pos + 3)
+    if # digits < 4 or find(digits, "[^%x]") then
+        failAt("invalid-escape", "\\u needs four hex digits", text, pos - 2)
+    end
+    return tonumber(digits, 16)
+end
+
+local function scanString(text, pos)
+    local start = pos + 1
+    local stop = find(text, STRING_STOP, start)
+    if not stop then
+        failAt("unterminated-string", "a string is not closed", text, pos)
+    end
+    local c = byte(text, stop)
+    if c == 34 then
+        local s = sub(text, start, stop - 1)
+        checkUtf8(s, text, start)
+        return s, stop + 1
+    end
+    local buf = {}
+    local n = 0
+    local i = start
+    while true do
+        if not stop then
+            failAt("unterminated-string", "a string is not closed", text, pos)
+        end
+        c = byte(text, stop)
+        if c ~= 34 and c ~= 92 then
+            failAt("control-char", "a string holds a control character; write it escaped", text, stop)
+        end
+        if stop > i then
+            local piece = sub(text, i, stop - 1)
+            checkUtf8(piece, text, i)
+            n = n + 1
+            buf[n] = piece
+        end
+        if c == 34 then
+            return concat(buf, "", 1, n), stop + 1
+        end
+        local e = byte(text, stop + 1)
+        local simple = ESCAPES[e]
+        if simple then
+            n = n + 1
+            buf[n] = simple
+            i = stop + 2
+        elseif e == 117 then
+            local cp = hex4(text, stop + 2)
+            local after = stop + 6
+            if cp >= 0xD800 and cp <= 0xDBFF then
+                if byte(text, after) ~= 92 or byte(text, after + 1) ~= 117 then
+                    failAt("invalid-unicode", "a high surrogate is not followed by a low one", text, stop)
+                end
+                local low = hex4(text, after + 2)
+                if low < 0xDC00 or low > 0xDFFF then
+                    failAt("invalid-unicode", "a high surrogate is not followed by a low one", text, stop)
+                end
+                cp = 0x10000 + (cp - 0xD800) * 0x400 + (low - 0xDC00)
+                after = after + 6
+            elseif cp >= 0xDC00 and cp <= 0xDFFF then
+                failAt("invalid-unicode", "a low surrogate has no high one before it", text, stop)
+            end
+            n = n + 1
+            buf[n] = utf8char(cp)
+            i = after
+        elseif e == nil then
+            failAt("unterminated-string", "a string is not closed", text, pos)
+        else
+            failAt("invalid-escape", format("'\\%s' is not an escape", sub(text, stop + 1, stop + 1)), text, stop)
+        end
+        stop = find(text, STRING_STOP, i)
+    end
+end
+
+local function scanNumber(text, pos, floats)
+    local p = pos
+    if byte(text, p) == 45 then
+        p = p + 1
+    end
+    local c = byte(text, p)
+    if c == 48 then
+        p = p + 1
+    elseif c and c >= 49 and c <= 57 then
+        local _, last = find(text, "^%d*", p + 1)
+        p = last + 1
+    else
+        failAt("invalid-number", "a number needs a digit after '-'", text, pos)
+    end
+    local integral = true
+    if byte(text, p) == 46 then
+        local _, last = find(text, "^%d+", p + 1)
+        if not last then
+            failAt("invalid-number", "a number needs digits after '.'", text, pos)
+        end
+        p = last + 1
+        integral = false
+    end
+    c = byte(text, p)
+    if c == 101 or c == 69 then
+        p = p + 1
+        c = byte(text, p)
+        if c == 43 or c == 45 then
+            p = p + 1
+        end
+        local _, last = find(text, "^%d+", p)
+        if not last then
+            failAt("invalid-number", "a number needs digits in its exponent", text, pos)
+        end
+        p = last + 1
+        integral = false
+    end
+    c = byte(text, p)
+    if c and (c == 46 or c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122) then
+        failAt("invalid-number", "not a number", text, pos)
+    end
+    local token = sub(text, pos, p - 1)
+    local value = tonumber(token)
+    if value == huge or value == - huge then
+        failAt("number-out-of-range", "a number is too large", text, pos)
+    end
+    if integral then
+        if token == "-0" then
+            value = - 0.0
+        elseif floats and mathtype(value) == "integer" then
+            value = value + 0.0
+        end
+    end
+    return value, p
+end
+
+local function scanLiteral(text, pos)
+    local c = byte(text, pos)
+    if c == 116 and sub(text, pos, pos + 3) == "true" then
+        return true, pos + 4
+    elseif c == 102 and sub(text, pos, pos + 4) == "false" then
+        return false, pos + 5
+    elseif c == 110 and sub(text, pos, pos + 3) == "null" then
+        return nullValue, pos + 4
+    end
+    expected("a value", text, pos)
+    return nil, pos
+end
+
+local function decodeOptions(opts)
+    if opts == nil then
+        return DEFAULT_DEPTH, DEFAULT_BYTES, true, false, "last", false, false
+    end
+    local maxDepth = opts.maxDepth or DEFAULT_DEPTH
+    local maxBytes = opts.maxBytes
+    if maxBytes == nil then
+        maxBytes = DEFAULT_BYTES
+    end
+    local mark = opts.markContainers ~= false
+    local nilNulls = opts.nullValue == "nil"
+    local dups = opts.duplicateKeys or "last"
+    local floats = opts.integers == "float"
+    local relaxed = opts.relaxed == true
+    return maxDepth, maxBytes, mark, nilNulls, dups, floats, relaxed
+end
+
+local function start(fn, text, maxBytes, relaxed)
+    if type(text) ~= "string" then
+        error("json." .. fn .. " expects a string, got " .. type(text), 3)
+    end
+    if maxBytes > 0 and # text > maxBytes then
+        core.raise(core.newError("size-limit", format("the text is %d bytes, more than maxBytes (%d)", # text, maxBytes)))
+    end
+    if sub(text, 1, 3) == "﻿" then
+        failAt("unexpected-char", "the text starts with a UTF-8 byte order mark, which JSON does not allow; remove it", text, 1)
+    end
+    return skipSpace(text, 1, relaxed)
+end
+
+local function decodeText(text, opts)
+    local maxDepth, maxBytes, mark, nilNulls, dups, floats, relaxed = decodeOptions(opts)
+    local pos = start("decode", text, maxBytes, relaxed)
+    local len = # text
+    if pos > len then
+        expected("a value", text, pos)
+    end
+    local stack = {}
+    local isObject = {}
+    local keys = {}
+    local counts = {}
+    local depth = 0
+    local value = nil
+    while true do
+        local c = byte(text, pos)
+        local opened = false
+        if c == 34 then
+            value, pos = scanString(text, pos)
+        elseif c == 45 or c and c >= 48 and c <= 57 then
+            value, pos = scanNumber(text, pos, floats)
+        elseif c == 123 or c == 91 then
+            depth = depth + 1
+            if depth > maxDepth then
+                failAt("depth-limit", format("containers are nested more than %d deep (maxDepth)", maxDepth), text, pos)
+            end
+            local t = {}
+            if mark then
+                setmetatable(t, c == 123 and objectMt or arrayMt)
+            end
+            pos = skipSpace(text, pos + 1, relaxed)
+            local close = c == 123 and 125 or 93
+            if byte(text, pos) == close then
+                depth = depth - 1
+                value = t
+                pos = pos + 1
+            else
+                stack[depth] = t
+                if c == 123 then
+                    isObject[depth] = true
+                    if byte(text, pos) ~= 34 then
+                        expected("a string key or '}'", text, pos)
+                    end
+                    keys[depth], pos = scanString(text, pos)
+                    pos = skipSpace(text, pos, relaxed)
+                    if byte(text, pos) ~= 58 then
+                        expected("':'", text, pos)
+                    end
+                    pos = skipSpace(text, pos + 1, relaxed)
+                else
+                    isObject[depth] = false
+                    counts[depth] = 0
+                end
+                opened = true
+            end
+        else
+            value, pos = scanLiteral(text, pos)
+            if nilNulls and rawequal(value, nullValue) then
+                value = nil
+            end
+        end
+        if not opened then
+            while true do
+                if depth == 0 then
+                    pos = skipSpace(text, pos, relaxed)
+                    if pos <= len then
+                        failAt("trailing-data", "more text after the value", text, pos)
+                    end
+                    return value
+                end
+                local t = stack[depth]
+                if isObject[depth] then
+                    local k = keys[depth]
+                    if dups == "last" or rawget(t, k) == nil then
+                        t[k] = value
+                    elseif dups == "error" then
+                        failAt("duplicate-key", format("the key \"%s\" appears twice", k), text, pos)
+                    end
+                else
+                    local n = counts[depth] + 1
+                    counts[depth] = n
+                    t[n] = value
+                end
+                pos = skipSpace(text, pos, relaxed)
+                c = byte(text, pos)
+                local close = isObject[depth] and 125 or 93
+                if c == 44 then
+                    pos = skipSpace(text, pos + 1, relaxed)
+                    if relaxed and byte(text, pos) == close then
+                        c = close
+                    elseif isObject[depth] then
+                        if byte(text, pos) ~= 34 then
+                            expected("a string key", text, pos)
+                        end
+                        keys[depth], pos = scanString(text, pos)
+                        pos = skipSpace(text, pos, relaxed)
+                        if byte(text, pos) ~= 58 then
+                            expected("':'", text, pos)
+                        end
+                        pos = skipSpace(text, pos + 1, relaxed)
+                        break
+                    else
+                        break
+                    end
+                end
+                if c == close then
+                    value = t
+                    stack[depth] = nil
+                    depth = depth - 1
+                    pos = pos + 1
+                elseif isObject[depth] then
+                    expected("',' or '}'", text, pos)
+                else
+                    expected("',' or ']'", text, pos)
+                end
+            end
+        end
+        if pos > len then
+            expected("a value", text, pos)
+        end
+    end
+end
+
+local function tryCall(fn, a, b)
+    local ok, result = pcall(fn, a, b)
+    if ok then
+        return result, nil
+    end
+    if core.isError(result) then
+        return nil, result
+    end
+    error(result, 0)
+    return nil, nil
+end
+
+function decode(text, opts)
+    return decodeText(text, opts)
+end
+
+function tryDecode(text, opts)
+    if type(text) ~= "string" then
+        error("json.tryDecode expects a string, got " .. type(text), 2)
+    end
+    return tryCall(decodeText, text, opts)
+end
+
+function events(text, opts)
+    local maxDepth, maxBytes, mark, nilNulls, dups, floats, relaxed = decodeOptions(opts)
+    local pos = start("events", text, maxBytes, relaxed)
+    local len = # text
+    local want = "value"
+    local kinds = {}
+    local depth = 0
+    local first = false
+    local function step()
+        pos = skipSpace(text, pos, relaxed)
+        local c = byte(text, pos)
+        if want == "done" then
+            if pos <= len then
+                failAt("trailing-data", "more text after the value", text, pos)
+            end
+            return nil, nil
+        end
+        if want == "after" then
+            local close = kinds[depth] and 125 or 93
+            if c == 44 then
+                pos = skipSpace(text, pos + 1, relaxed)
+                if relaxed and byte(text, pos) == close then
+                    c = close
+                else
+                    want = kinds[depth] and "key" or "value"
+                    first = false
+                    return step()
+                end
+            end
+            if c == close then
+                pos = pos + 1
+                local ev = kinds[depth] and "endObject" or "endArray"
+                kinds[depth] = nil
+                depth = depth - 1
+                want = depth == 0 and "done" or "after"
+                return ev, nil
+            end
+            expected(kinds[depth] and "',' or '}'" or "',' or ']'", text, pos)
+        end
+        if want == "key" then
+            if first and c == 125 then
+                pos = pos + 1
+                kinds[depth] = nil
+                depth = depth - 1
+                want = depth == 0 and "done" or "after"
+                return "endObject", nil
+            end
+            if c ~= 34 then
+                expected(first and "a string key or '}'" or "a string key", text, pos)
+            end
+            local k
+            k, pos = scanString(text, pos)
+            pos = skipSpace(text, pos, relaxed)
+            if byte(text, pos) ~= 58 then
+                expected("':'", text, pos)
+            end
+            pos = pos + 1
+            want = "value"
+            return "key", k
+        end
+        if pos > len then
+            expected("a value", text, pos)
+        end
+        if c == 123 or c == 91 then
+            depth = depth + 1
+            if depth > maxDepth then
+                failAt("depth-limit", format("containers are nested more than %d deep (maxDepth)", maxDepth), text, pos)
+            end
+            pos = pos + 1
+            kinds[depth] = c == 123
+            if c == 91 then
+                local after = skipSpace(text, pos, relaxed)
+                if byte(text, after) == 93 then
+                    pos = after + 1
+                    kinds[depth] = nil
+                    depth = depth - 1
+                    want = "close"
+                    return "startArray", nil
+                end
+                want = "value"
+                return "startArray", nil
+            end
+            want = "key"
+            first = true
+            return "startObject", nil
+        end
+        local v
+        if c == 34 then
+            v, pos = scanString(text, pos)
+        elseif c == 45 or c and c >= 48 and c <= 57 then
+            v, pos = scanNumber(text, pos, floats)
+        else
+            v, pos = scanLiteral(text, pos)
+            if nilNulls and rawequal(v, nullValue) then
+                v = nil
+            end
+        end
+        want = depth == 0 and "done" or "after"
+        return "value", v
+    end
+    local pendingEnd = false
+    return function()
+        if pendingEnd then
+            pendingEnd = false
+            want = depth == 0 and "done" or "after"
+            return "endArray", nil
+        end
+        local ev, v = step()
+        if want == "close" then
+            pendingEnd = true
+        end
+        return ev, v
+    end
+end
+
+local ESCAPE_OF = {["\""] = "\\\"", ["\\"] = "\\\\", ["\008"] = "\\b", ["\012"] = "\\f", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t", ["/"] = "\\/"}
+
+for i = 0, 31 do
+    local ch = char(i)
+    if not ESCAPE_OF[ch] then
+        ESCAPE_OF[ch] = format("\\u%04x", i)
+    end
+end
+
+local NEEDS_ESCAPE = "[\"\\" .. char(0) .. "-" .. char(31) .. "]"
+
+local NEEDS_ESCAPE_SLASH = "[\"\\/" .. char(0) .. "-" .. char(31) .. "]"
+
+local function pathOf(segments, n)
+    local parts = {"$"}
+    for i = 1, n do
+        local seg = segments[i]
+        if type(seg) == "number" then
+            parts[# parts + 1] = "[" .. seg .. "]"
+        elseif find(seg, "^[%a_][%w_]*$") then
+            parts[# parts + 1] = "." .. seg
+        else
+            parts[# parts + 1] = format("[%q]", seg)
+        end
+    end
+    return concat(parts)
+end
+
+local function asciiEscape(s)
+    if not find(s, HIGH_BYTE) then
+        return s
+    end
+    local out = {}
+    for _, cp in utf8codes(s) do
+        if cp < 128 then
+            out[# out + 1] = char(cp)
+        elseif cp < 0x10000 then
+            out[# out + 1] = format("\\u%04x", cp)
+        else
+            local v = cp - 0x10000
+            out[# out + 1] = format("\\u%04x\\u%04x", 0xD800 + v // 0x400, 0xDC00 + v % 0x400)
+        end
+    end
+    return concat(out)
+end
+
+local function encodeValue(root, opts)
+    opts = opts or {}
+    local maxDepth = opts.maxDepth or DEFAULT_DEPTH
+    local sortKeys = opts.sortKeys ~= false
+    local keyOrder = opts.keyOrder
+    local emptyAsArray = opts.emptyTable == "array"
+    local nullForInvalid = opts.invalidNumbers == "null"
+    local escapePattern = opts.escapeSlash and NEEDS_ESCAPE_SLASH or NEEDS_ESCAPE
+    local asciiOnly = opts.asciiOnly == true
+    local decimal = opts.floatIntegral ~= "plain"
+    local plainMetatables = opts.unknownMetatables == "plain"
+    local indent = opts.indent
+    if type(indent) == "number" then
+        indent = rep(" ", indent)
+    end
+    local indents = {[0] = "\n"}
+    local buf = {}
+    local n = 0
+    local segments = {}
+    local visited = {}
+    local function fail(code, message, depth)
+        local err = core.newError(code, message .. " (" .. pathOf(segments, depth) .. ")")
+        err.path = pathOf(segments, depth)
+        core.raise(err)
+    end
+    local function newline(depth)
+        local s = indents[depth]
+        if not s then
+            s = "\n" .. rep(indent, depth)
+            indents[depth] = s
+        end
+        return s
+    end
+    local function encodeString(s, depth)
+        if find(s, HIGH_BYTE) and (not utf8len(s) or find(s, SURROGATE_UTF8)) then
+            fail("unencodable", "a string holds bytes that are not UTF-8", depth)
+        end
+        if find(s, escapePattern) then
+            s = (gsub(s, escapePattern, ESCAPE_OF))
+        end
+        if asciiOnly then
+            s = asciiEscape(s)
+        end
+        n = n + 1
+        buf[n] = "\"" .. s .. "\""
+    end
+    local encode
+    local function encodeTable(t, depth)
+        if rawequal(t, nullValue) then
+            n = n + 1
+            buf[n] = "null"
+            return
+        end
+        local mt = getmetatable(t)
+        local asArray = nil
+        if mt == arrayMt then
+            asArray = true
+        elseif mt == objectMt then
+            asArray = false
+        elseif mt ~= nil then
+            local toPlain = core.hooks.toPlain
+            if core.registry[mt] and toPlain then
+                encode(toPlain(t), depth)
+                return
+            end
+            local tojson = rawget(mt, "__tojson")
+            if tojson then
+                encode(tojson(t), depth)
+                return
+            end
+            if not plainMetatables then
+                local name = rawget(mt, "__name")
+                fail("unencodable", "a table with a metatable" .. (name and " (" .. tostring(name) .. ")" or "") .. " cannot be encoded: class instances need @serializable, or give the metatable __tojson", depth)
+            end
+        end
+        if visited[t] then
+            fail("cycle", "a table contains itself", depth)
+        end
+        if depth >= maxDepth then
+            fail("depth-limit", format("tables are nested more than %d deep (maxDepth)", maxDepth), depth)
+        end
+        local count, strings, ints, maxInt = 0, 0, 0, 0
+        for k in pairs(t) do
+            count = count + 1
+            local kt = type(k)
+            if kt == "string" then
+                strings = strings + 1
+            elseif mathtype(k) == "integer" and k >= 1 then
+                ints = ints + 1
+                if k > maxInt then
+                    maxInt = k
+                end
+            else
+                fail("unencodable", "a key of type " .. kt .. " (" .. tostring(k) .. ") cannot be an object key", depth)
+            end
+        end
+        if asArray == nil then
+            if count == 0 then
+                asArray = emptyAsArray
+            elseif strings == count then
+                asArray = false
+            elseif ints == count then
+                asArray = true
+            else
+                fail("unencodable", "a table has both array and object keys", depth)
+            end
+        end
+        if asArray and (strings > 0 or maxInt ~= ints) then
+            fail("unencodable", strings > 0 and "an array has string keys" or "an array has holes; use json.null for an empty slot", depth)
+        end
+        if not asArray and ints > 0 then
+            fail("unencodable", "an object has number keys", depth)
+        end
+        visited[t] = true
+        local inner = depth + 1
+        if asArray then
+            if count == 0 then
+                n = n + 1
+                buf[n] = "[]"
+            else
+                n = n + 1
+                buf[n] = "["
+                for i = 1, count do
+                    if i > 1 then
+                        n = n + 1
+                        buf[n] = ","
+                    end
+                    if indent then
+                        n = n + 1
+                        buf[n] = newline(inner)
+                    end
+                    segments[inner] = i
+                    encode(t[i], inner)
+                end
+                if indent then
+                    n = n + 1
+                    buf[n] = newline(depth)
+                end
+                n = n + 1
+                buf[n] = "]"
+            end
+        else
+            local names = {}
+            for k in pairs(t) do
+                names[# names + 1] = k
+            end
+            if keyOrder then
+                local listed = {}
+                local ordered = {}
+                for _, k in ipairs(keyOrder) do
+                    if t[k] ~= nil and not listed[k] then
+                        listed[k] = true
+                        ordered[# ordered + 1] = k
+                    end
+                end
+                local rest = {}
+                for _, k in ipairs(names) do
+                    if not listed[k] then
+                        rest[# rest + 1] = k
+                    end
+                end
+                sort(rest)
+                for _, k in ipairs(rest) do
+                    ordered[# ordered + 1] = k
+                end
+                names = ordered
+            elseif sortKeys then
+                sort(names)
+            end
+            if # names == 0 then
+                n = n + 1
+                buf[n] = "{}"
+            else
+                n = n + 1
+                buf[n] = "{"
+                for i, k in ipairs(names) do
+                    if i > 1 then
+                        n = n + 1
+                        buf[n] = ","
+                    end
+                    if indent then
+                        n = n + 1
+                        buf[n] = newline(inner)
+                    end
+                    segments[inner] = k
+                    encodeString(k, inner)
+                    n = n + 1
+                    buf[n] = indent and ": " or ":"
+                    encode(t[k], inner)
+                end
+                if indent then
+                    n = n + 1
+                    buf[n] = newline(depth)
+                end
+                n = n + 1
+                buf[n] = "}"
+            end
+        end
+        visited[t] = nil
+    end
+    encode = function(v, depth)
+        local vt = type(v)
+        if vt == "string" then
+            encodeString(v, depth)
+        elseif vt == "number" then
+            local s
+            if mathtype(v) == "integer" then
+                s = format("%d", v)
+            elseif v ~= v or v == huge or v == - huge then
+                if not nullForInvalid then
+                    fail("unencodable", tostring(v) .. " is not a JSON number", depth)
+                end
+                s = "null"
+            else
+                s = format("%.14g", v)
+                if tonumber(s) ~= v then
+                    s = format("%.17g", v)
+                end
+                if decimal and not find(s, "[.eEn]") then
+                    s = s .. ".0"
+                end
+            end
+            n = n + 1
+            buf[n] = s
+        elseif vt == "boolean" then
+            n = n + 1
+            buf[n] = v and "true" or "false"
+        elseif vt == "table" then
+            encodeTable(v, depth)
+        elseif v == nil then
+            fail("unencodable", "nil is not a JSON value; use json.null", depth)
+        else
+            fail("unencodable", "a " .. vt .. " cannot be encoded", depth)
+        end
+    end
+    encode(root, 0)
+    return concat(buf, "", 1, n)
+end
+
+function encode(value, opts)
+    return encodeValue(value, opts)
+end
+
+function tryEncode(value, opts)
+    return tryCall(encodeValue, value, opts)
+end
+
+function array(t)
+    return setmetatable(t, arrayMt)
+end
+
+function object(t)
+    return setmetatable(t, objectMt)
+end
+
+function isNull(v)
+    return rawequal(v, nullValue)
+end
+
+function isArray(v)
+    if type(v) ~= "table" or rawequal(v, nullValue) then
+        return false
+    end
+    local mt = getmetatable(v)
+    if mt == arrayMt then
+        return true
+    end
+    if mt == objectMt or next(v) == nil then
+        return false
+    end
+    local count = 0
+    for k in pairs(v) do
+        if mathtype(k) ~= "integer" or k < 1 then
+            return false
+        end
+        count = count + 1
+    end
+    return count == # v
+end
+
+function isObject(v)
+    if type(v) ~= "table" or rawequal(v, nullValue) then
+        return false
+    end
+    local mt = getmetatable(v)
+    if mt == objectMt then
+        return true
+    end
+    if mt == arrayMt then
+        return false
+    end
+    for k in pairs(v) do
+        if type(k) ~= "string" then
+            return false
+        end
+    end
+    return true
+end
+
+function isString(v)
+    return type(v) == "string"
+end
+
+function isNumber(v)
+    return type(v) == "number"
+end
+
+function isBoolean(v)
+    return type(v) == "boolean"
+end
 
 
 return {
     version = version,
-    null = null
+    null = null,
+    arrayMt = arrayMt,
+    objectMt = objectMt,
+    decode = decode,
+    tryDecode = tryDecode,
+    events = events,
+    encode = encode,
+    tryEncode = tryEncode,
+    array = array,
+    object = object,
+    isNull = isNull,
+    isArray = isArray,
+    isObject = isObject,
+    isString = isString,
+    isNumber = isNumber,
+    isBoolean = isBoolean
 }

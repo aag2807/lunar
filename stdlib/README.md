@@ -22,6 +22,19 @@ where they want callers to check.
 The list of files loaded is `Core` and `ForTarget` in `embed.go`. Errors in
 them are reported as `<stdlib>/<file>`, and a test checks they load with none.
 
+## Runtime modules
+
+`runtime/lunar/` holds the modules Lunar ships as code, written in Lunar:
+`json.lunar` (`lunar/json`) and `_core.lunar`, which the data modules share
+(the null sentinel, the container markers, errors, the registry of
+serializable classes). A script imports them as `lunar/json`; they are
+compiled for its target and written to `lunar/json.lua` with the build when
+something imports them (`Modules` in `embed.go` lists the importable ones).
+Their internals are plain Lua with typed exports; a test checks they compile
+with no diagnostics for both targets, and `tests/examples/testdata/golden/runtime/`
+holds the Lua they compile to. How they plug into the compiler is in
+[`docs/design/runtime-modules.md`](../docs/design/runtime-modules.md).
+
 Declarations for anything else, such as an engine's API or a Lua library,
 belong in the project: any `*.d.lunar` under `rootDir`, or a folder named in
 `lunar.config.json`'s `declarations`. See

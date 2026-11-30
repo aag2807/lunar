@@ -77,3 +77,7 @@ end
 -- The schemas of the @serializable classes, by class. Weak keys: a class
 -- nothing else holds is collected with its schema.
 export const registry: table<any, any> = setmetatable({}, { __mode = "k" })
+
+-- Functions one module plugs in for another: lunar/schema sets toPlain,
+-- which lunar/json's encoder uses for @serializable instances.
+export const hooks: table<string, any> = {}

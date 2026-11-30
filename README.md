@@ -89,6 +89,10 @@ unsupported.
 - Getters and setters (`get amount(): number`), inherited by subclasses
 - Lua numerals in every form (`0xFF`, `1e-9`, `.5`); conditions test
   truthiness as in Lua, so `while true do` and `if enemy then` work
+- `lunar/json`, the first module Lunar ships as code: strict JSON (all of
+  JSONTestSuite), `null`, `[]`/`{}` and integers kept apart, sorted output,
+  errors with line and column or path ([docs/STDLIB_JSON.md](docs/STDLIB_JSON.md)).
+  Imported as `lunar/json`, it is written with the build only when used
 - Data files that end in `return { ... }`, loaded with no libraries opened
   (`examples/data/`, checked by `tests/host`)
 - Optional fields (`speed: number?` or `speed?: number`) may be left out of a

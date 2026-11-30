@@ -1,0 +1,30 @@
+-- lunar/json: JSON text to Lua values and back. Importing it puts
+-- lunar/json.lua (and lunar/_core.lua) beside this script's Lua.
+import * as json from "lunar/json"
+
+local level = json.decode([[
+{
+    "name": "docks",
+    "enemies": [
+        { "kind": "imp", "hp": 3 },
+        { "kind": "brute", "hp": 12, "loot": null }
+    ],
+    "spawns": [],
+    "scale": 1.0
+}
+]])
+
+print(level.name, #level.enemies, level.enemies[2].kind)
+assert(level.name == "docks" and level.enemies[1].hp == 3)
+assert(json.isNull(level.enemies[2].loot))
+assert(math.type(level.enemies[1].hp) == "integer" and math.type(level.scale) == "float")
+
+-- Encoded again: sorted keys, [] stays [], 1.0 stays 1.0.
+local text = json.encode(level)
+print(text)
+assert(text == '{"enemies":[{"hp":3,"kind":"imp"},{"hp":12,"kind":"brute","loot":null}],"name":"docks","scale":1.0,"spawns":[]}')
+
+-- Errors say what and where.
+local bad, err = json.tryDecode('{"hp": 3,}')
+assert(bad == nil and err ~= nil and err.code == "unexpected-char" and err.line == 1)
+print(err.message)

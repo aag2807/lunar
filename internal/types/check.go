@@ -1648,6 +1648,10 @@ func withNil(t Type) Type {
 	case *AnyType, *UnknownType, *NilType:
 		return t
 	}
+	// (a | b) | nil is a | b | nil, flattened as unions are written.
+	if u, ok := t.(*UnionType); ok {
+		return &UnionType{Types: append(append([]Type{}, u.Types...), Nil)}
+	}
 	return &UnionType{Types: []Type{t, Nil}}
 }
 

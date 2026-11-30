@@ -10,7 +10,10 @@ jobs:
     name: linux (Lua 5.3 + 5.4)
     runs-on: ubuntu-latest
     steps:
+      # The JSON test corpora are pinned submodules under external/.
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
       - uses: actions/setup-go@v5
         with:
@@ -21,9 +24,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y lua5.3 lua5.4 liblua5.3-dev liblua5.4-dev pkg-config
 
+      # Tracked files only: the submodules under external/ are others' code.
       - name: gofmt
         run: |
-          unformatted=$(gofmt -l .)
+          unformatted=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$unformatted" ]; then
             echo "These files need gofmt:"
             echo "$unformatted"
@@ -41,6 +45,7 @@ jobs:
         env:
           LUNAR_REQUIRE_LUA: "1"
           LUNAR_LUA_BINS: "lua5.3 lua5.4"
+          LUNAR_REQUIRE_CORPORA: "1"
         run: go test -race ./...
 
   windows:

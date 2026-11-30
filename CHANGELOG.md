@@ -2,10 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- The first modules Lunar ships as code: `import * as json from
+  "lunar/json"`. Strict RFC 8259 decoding (every JSONTestSuite file that
+  must be accepted is, every one that must be refused is), `json.null`, `[]`
+  and `{}` kept apart by markers, integers and floats kept apart, sorted
+  output by default, depth, size and cycle limits, errors with a code and
+  line and column or path, pull events, and a contract for engines that
+  supply their own (`hostModules`). It is written with the build as
+  `lunar/json.lua` only while a script imports it. See docs/STDLIB_JSON.md.
+
 ### Fixed
 
 - `T?` where `T` is a union refused the union's members: `local a: (number |
   string)? = 1` was an error. It is `T | nil`, flattened, as written out.
+- `name?: T` where `T` is a union refused the union's members, as `T?` did.
+- A type guard could not return `true` or `false` outright.
+- A module imported as a namespace could not be passed where `any` is
+  expected (`print(json)`).
 - A decorator factory's arguments are checked as a call's: an optional
   parameter may be left out (`@tag("a")` with `tag(label, extra?)`), and a
   rest parameter takes each argument (`@opts({ a = 1 }, 2)` with

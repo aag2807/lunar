@@ -34,6 +34,8 @@ end
 
 local registry = setmetatable({}, {__mode = "k"})
 
+local hooks = {}
+
 
 return {
     null = null,
@@ -42,5 +44,6 @@ return {
     newError = newError,
     raise = raise,
     isError = isError,
-    registry = registry
+    registry = registry,
+    hooks = hooks
 }

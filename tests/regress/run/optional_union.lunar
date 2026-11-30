@@ -19,3 +19,14 @@ local p, q = pair()
 assert(a == "now a string" and b == "x" and c == nil)
 assert(f(2) == 2 and f("s") == "s" and f(nil) == nil)
 assert(p == 1 and q == nil)
+
+-- name?: T where T is a union: an optional field, and an optional parameter.
+interface Options
+    indent?: number | string
+end
+local o: Options = { indent = 2 }
+local o2: Options = { indent = "\t" }
+local function pad(width?: number | string): string
+    return tostring(width)
+end
+assert(o.indent == 2 and o2.indent == "\t" and pad(3) == "3" and pad("x") == "x" and pad() == "nil")

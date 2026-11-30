@@ -48,7 +48,7 @@ test-lua:
 	LUNAR_REQUIRE_LUA=1 $(GO) test ./...
 
 fmt:
-	gofmt -w .
+	gofmt -w $$(git ls-files '*.go')
 
 vet:
 	$(GO) vet ./...

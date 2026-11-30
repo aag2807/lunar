@@ -150,6 +150,25 @@ package.path = "build/scripts/?.lua;build/scripts/?/init.lua"
 An exported function, class or constant is a field of the table the module
 returns, never a global.
 
+## Built-in modules
+
+Lunar ships modules as code, imported under the reserved `lunar/` prefix:
+`import * as json from "lunar/json"` ([docs/STDLIB_JSON.md](STDLIB_JSON.md)).
+A build that imports one writes it with the scripts, as `lunar/json.lua`
+(and `lunar/_core.lua`, which the data modules share), so the
+`package.path` above already finds them; a build that no longer imports it
+removes it. They are plain Lua for any 5.3 or 5.4 state with the base
+library and `string`, `math`, `table` and `utf8`, and never touch files.
+
+- `rootDir/lunar/` is reserved for them: a script there is a `config` error.
+- An engine that supplies a module itself, as native code, lists it in
+  `"hostModules": ["lunar/json"]` (or passes `--host-module lunar/json`): it
+  is checked against Lunar's but not written. `lunar/_core.lua` is still
+  written; the engine's module takes `null` and the container markers from
+  it, and must pass [`tests/stdlib/json/contract.lua`](../tests/stdlib/json/contract.lua).
+- Compiling one file (`lunar game.lunar -o out/game.lua`) writes the modules
+  it imports beside the output, under `out/lunar/`.
+
 ## Data files
 
 A data file is a script whose chunk returns a table:

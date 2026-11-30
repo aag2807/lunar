@@ -1,0 +1,12 @@
+-- A type guard may return true or false outright, as well as a test.
+local function isName(v: any): v is string
+    if v == nil then
+        return false
+    end
+    if v == "" then
+        return true
+    end
+    return type(v) == "string"
+end
+
+assert(isName("a") and isName("") and not isName(nil) and not isName(1))

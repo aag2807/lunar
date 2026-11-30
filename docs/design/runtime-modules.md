@@ -81,4 +81,26 @@ is copied to the user's cache folder (per version) and opened from there.
   Lunar's own words too (`@export`). Nothing in the spec depends on it.
 - 5.2's overload workaround for `serializable` is kept, though PR 0 also
   fixes the optional-parameter arity check it works around.
+- 3.2 asks for the code `usage` for a file under `rootDir/lunar/` and an
+  unknown `hostModules` name. In the repo, `usage` is for bad command-line
+  flags and `config` for a project's layout and settings (outDir inside
+  rootDir, an unsupported target), so those are `config` errors; an unknown
+  `--host-module` value is a `usage` error.
+- 3.3 leaves the value types' home open: they are defined in `lunar/_core`
+  and re-exported by `lunar/json` as aliases (`json.JsonValue`), so both
+  spellings work.
+- 4.3 asks decode and `events()` to share one step function. They share the
+  scanners (strings, numbers, literals, whitespace and comments) and the
+  grammar; decode keeps its own loop, which builds tables without an event
+  per value.
+- 4.2 encodes a registered class instance "through the schema". `lunar/json`
+  does not import `lunar/schema`: `_core.hooks.toPlain`, which
+  `lunar/schema` sets when loaded, is what the encoder calls.
+- Encoding `nil` itself (not a field) is `unencodable`; the spec leaves it
+  open. Keys sort with Lua's `<`, which is bytewise in the C locale Lua
+  starts in.
+- The corpora are submodules under `external/`, and JSONTestSuite holds Go
+  code of its own: `external/go.mod` makes the folder a separate module, so
+  `./...` skips it, and `gofmt` runs on tracked files only (`git ls-files
+  '*.go'`, in CI and `make fmt`) rather than `gofmt -l .`.
 - More deviations are added here as they are found.

@@ -1,0 +1,23 @@
+local json = require("lunar.json")
+
+local level = json.decode("{\n    \"name\": \"docks\",\n    \"enemies\": [\n        { \"kind\": \"imp\", \"hp\": 3 },\n        { \"kind\": \"brute\", \"hp\": 12, \"loot\": null }\n    ],\n    \"spawns\": [],\n    \"scale\": 1.0\n}\n")
+
+print(level.name, # level.enemies, level.enemies[2].kind)
+
+assert(level.name == "docks" and level.enemies[1].hp == 3)
+
+assert(json.isNull(level.enemies[2].loot))
+
+assert(math.type(level.enemies[1].hp) == "integer" and math.type(level.scale) == "float")
+
+local text = json.encode(level)
+
+print(text)
+
+assert(text == "{\"enemies\":[{\"hp\":3,\"kind\":\"imp\"},{\"hp\":12,\"kind\":\"brute\",\"loot\":null}],\"name\":\"docks\",\"scale\":1.0,\"spawns\":[]}")
+
+local bad, err = json.tryDecode("{\"hp\": 3,}")
+
+assert(bad == nil and err ~= nil and err.code == "unexpected-char" and err.line == 1)
+
+print(err.message)

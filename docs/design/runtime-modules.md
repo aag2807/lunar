@@ -103,4 +103,16 @@ is copied to the user's cache folder (per version) and opened from there.
   code of its own: `external/go.mod` makes the folder a separate module, so
   `./...` skips it, and `gofmt` runs on tracked files only (`git ls-files
   '*.go'`, in CI and `make fmt`) rather than `gofmt -l .`.
+- 5.1 writes `{ k = "class", class = C }`. The compiler writes the class as
+  a function returning it (`class = function() return Inventory end`),
+  because a class may be declared after the schema that names it and is
+  `nil` until then; the runtime calls it once. Hand-written schemas may give
+  the class itself.
+- 5.4's type-only class import cannot happen: the generator drops imports
+  of interfaces and type aliases only, never of classes.
+- A class's fields come from its declaration, in order; for a parent
+  declared in another module, from its own schema (it is @serializable) or
+  else in name order without defaults.
+- An unrecognised field type, such as a tuple, is refused with the same kind
+  of message as the listed cases.
 - More deviations are added here as they are found.

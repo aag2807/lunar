@@ -36,3 +36,22 @@ func TestRuntimeModuleInTheEditor(t *testing.T) {
 		t.Errorf("the bundled source is not at %s: %v", loc.URI, err)
 	}
 }
+
+// schemaOf<SaveGame>() is a Schema<SaveGame>: hover says so, on the call
+// and on what holds it.
+func TestHoverShowsSchemaOfType(t *testing.T) {
+	text := "import { schemaOf } from \"lunar/schema\"\ninterface SaveGame\n    map: string\nend\nlocal s = schemaOf<SaveGame>()\nprint(s)\n"
+	root := writeTree(t, map[string]string{"lunar.config.json": `{"outDir": "../out"}`, "main.lunar": text})
+	c := newClientAt(t, root)
+	c.open("main.lunar")
+	c.change("main.lunar", text)
+	if d, _ := c.diagnosticsFor("main.lunar"); len(d) != 0 {
+		t.Fatalf("diagnostics: %v", d)
+	}
+	for _, word := range []string{"s = schemaOf", "schemaOf<SaveGame>"} {
+		h := decode[Hover](t, c.request("textDocument/hover", c.pos("main.lunar", word, 1)))
+		if !strings.Contains(h.Contents.Value, "Schema<SaveGame>") {
+			t.Errorf("hover on %q: %q", word, h.Contents.Value)
+		}
+	}
+}

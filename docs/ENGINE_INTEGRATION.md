@@ -412,6 +412,39 @@ also come before `export`; one declared to return `InstanceOf<T>` (a
 singleton) leaves the instance in the class's name, checked as one in every
 module that imports it.
 
+## Saving games
+
+Scripts turn the game into text and back with `lunar/json` and
+`@serializable` classes ([Typed save data](STDLIB_JSON.md#typed-save-data));
+the engine owns the files. Give scripts a small API, and keep `io` and `os`
+out of their Lua state:
+
+```lunar fragment
+declare namespace save
+    function write(slot: string, text: string): boolean
+    function read(slot: string): string | nil
+end
+```
+
+```lunar fragment
+local ok = save.write("slot1", json.encode(game))
+local text = save.read("slot1")
+if text then
+    local loaded, err = json.tryLoad(SaveGame, text)
+    if loaded then
+        game = loaded
+    else
+        log("save corrupt: " .. err.message)
+    end
+end
+```
+
+On the engine's side, write a slot atomically (a temporary file, flushed,
+then renamed over the old one, keeping a `.bak`), so a crash mid-save leaves
+the last good save; refuse slot names that could leave the save folder. A
+save from a newer build of the game is refused by `json.load` with
+`version-too-new` rather than misread.
+
 ## Editors
 
 `lunar lsp` is the language server; it reads the same configuration and

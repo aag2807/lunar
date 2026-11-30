@@ -1,0 +1,19 @@
+-- A @serializable class from another module, held by a field: named
+-- through a named import and through a namespace import.
+import * as json from "lunar/json"
+import { serializable } from "lunar/schema"
+import { Item } from "./items"
+import * as items from "./items"
+
+@serializable
+class Pack
+    first: Item = Item()
+    rest: items.Item[] = {}
+end
+
+local p = Pack()
+p.first.name = "lamp"
+p.rest = { Item() }
+local back = json.load(Pack, json.encode(p))
+assert(back.first.name == "lamp" and back.rest[1].name == "stick")
+assert(getmetatable(back.rest[1]) == getmetatable(Item()))

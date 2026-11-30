@@ -137,6 +137,9 @@ type CallExpression struct {
 	// Parenthesized is set for (f()), which in Lua keeps only the first of
 	// the values f returns.
 	Parenthesized bool
+	// Schema is set by the checker for lunar/schema's schemaOf<T>(): the
+	// call is replaced by the schema of T.
+	Schema *Schema
 }
 
 func (ce *CallExpression) expressionNode()      {}
@@ -677,6 +680,9 @@ type Decorator struct {
 	Token     lexer.Token  // '@' token
 	Name      *Identifier  // decorator name
 	Arguments []Expression // optional arguments
+	// Schema is set by the checker for lunar/schema's @serializable: the
+	// class's schema, passed after the class (serializable(C, schema)).
+	Schema *Schema
 }
 
 func (d *Decorator) expressionNode()      {}
@@ -1651,4 +1657,33 @@ func (tp *TypePattern) String() string {
 		return fmt.Sprintf("%s: %s", tp.Binding, tp.TypeName)
 	}
 	return tp.TypeName
+}
+
+// Schema describes a type for lunar/schema, as the checker builds it for
+// schemaOf<T>() and @serializable; the code generator writes it as the Lua
+// table the runtime reads ({ k = "object", fields = { ... } }).
+type Schema struct {
+	Kind string // object, string, number, boolean, any, literal, enum, union, array, map, class
+	// Name is an object's type name; Class names the class, as Lua code in
+	// this module reaches it, for an object built from one and for a class
+	// reference; Version is @serializable's version.
+	Name    string
+	Class   string
+	Version Expression
+	Fields  []*SchemaField
+	Of      *Schema   // array, map
+	Members []*Schema // union
+	// Values are an enum's values, or a literal's one: strings or numbers.
+	Values []any
+}
+
+// SchemaField is one field of an object schema.
+type SchemaField struct {
+	Name string
+	Type *Schema // nil for a transient field
+	// Default is the field's initial value when it is a literal, a table of
+	// literals or an enum member.
+	Default   Expression
+	Optional  bool
+	Transient bool
 }

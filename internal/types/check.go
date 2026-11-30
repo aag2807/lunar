@@ -323,6 +323,11 @@ type Checker struct {
 	// exportingFunction is the function an export statement declares,
 	// while it is checked.
 	exportingFunction *ast.FunctionDeclaration
+	// imports says where each imported name came from (lunar/schema's
+	// names mean something to the compiler); classDecls are this module's
+	// class declarations, by name.
+	imports    map[string]importOrigin
+	classDecls map[string]*ast.ClassDeclaration
 	// substituting holds the generic interface instances being substituted,
 	// so one that refers to itself ends.
 	substituting map[*InterfaceType]*InterfaceType
@@ -1065,6 +1070,12 @@ func (c *Checker) registerTypeDefinition(stmt ast.Statement) {
 
 // registerClass registers a class type
 func (c *Checker) registerClass(node *ast.ClassDeclaration) {
+	if c.classDecls == nil {
+		c.classDecls = map[string]*ast.ClassDeclaration{}
+	}
+	if node.Name != nil {
+		c.classDecls[node.Name.Value] = node
+	}
 	// Extract generic parameter names
 	genericParams := make([]string, len(node.GenericParams))
 	for i, param := range node.GenericParams {
@@ -1587,12 +1598,22 @@ func (c *Checker) registerEnum(node *ast.EnumDeclaration) {
 			blocked.Name.Value, previous.Name.Value), blocked.Token)
 	}
 
+	implicit := map[*ast.EnumMember]float64{}
+	values, _, _ := node.ImplicitValues()
+	for _, v := range values {
+		implicit[v.Member] = v.Value
+	}
 	for _, member := range node.Members {
 		if member.Value != nil {
 			// Validate the value expression (should be number or string)
 			if IsStringType(c.checkExpression(member.Value)) {
 				enumType.Strings = true
 			}
+		}
+		if n, ok := implicit[member]; ok {
+			setEnumNumber(enumType, member.Name.Value, n)
+		} else if n, ok := numberLiteral(member.Value); ok {
+			setEnumNumber(enumType, member.Name.Value, n)
 		}
 		// All enum members have the enum type itself, not the value type
 		// This ensures type safety: Color.Red has type Color, not number
@@ -4877,6 +4898,7 @@ func (c *Checker) checkClassDeclaration(node *ast.ClassDeclaration) {
 	}
 	c.checkFieldValues(node, classType)
 	c.checkFieldDecorators(node, classType)
+	c.checkSerializable(node, classType)
 
 	// The parent is needed when the class is set up, so a parent declared
 	// further down the same file is still nil then.
@@ -6446,6 +6468,7 @@ func (c *Checker) checkInfixExpression(node *ast.InfixExpression) Type {
 
 // checkCallExpression checks a function call
 func (c *Checker) checkCallExpression(node *ast.CallExpression) Type {
+	c.checkSchemaOf(node)
 	c.callee = node.Function
 	funcType := c.checkExpression(node.Function)
 	c.checkAsyncCall(node, funcType)
@@ -7581,8 +7604,12 @@ func (c *Checker) checkGenericInstantiation(node *ast.GenericType) Type {
 				return funcType
 			}
 
-			// Create an instantiated function type with substituted type parameters
-			return c.instantiateGenericFunction(funcType, typeArgs)
+			// Create an instantiated function type with substituted type
+			// parameters; hover on the name shows it: schemaOf<SaveGame> is
+			// (): Schema<SaveGame>.
+			inst := c.instantiateGenericFunction(funcType, typeArgs)
+			c.setUseType(baseIdent.Token, inst)
+			return inst
 		}
 	}
 
@@ -8225,6 +8252,7 @@ func (c *Checker) bindImport(node *ast.ImportStatement) {
 
 	if node.Alias != nil {
 		ns := &NamespaceType{Name: node.Alias.Value, Members: info.Exports, Ambient: true, MemberSyms: info.Symbols}
+		c.recordImport(node.Alias.Value, info.Path, "*", ns)
 		c.env.Set(node.Alias.Value, ns)
 		c.define(node.Alias.Token, SymNamespace, ns)
 		return
@@ -8241,6 +8269,7 @@ func (c *Checker) bindImport(node *ast.ImportStatement) {
 			continue
 		}
 		c.env.Set(name.Value, typ)
+		c.recordImport(name.Value, info.Path, name.Value, typ)
 		if sym := info.Symbols[name.Value]; sym != nil && (sym.Kind == SymInterface || sym.Kind == SymTypeAlias) {
 			if node.TypeNames == nil {
 				node.TypeNames = map[string]bool{}
@@ -8700,4 +8729,16 @@ func recordValueType(rec *InterfaceType) Type {
 		return types[0]
 	}
 	return &UnionType{Types: types}
+}
+
+// setUseType records the type a use of a name has there (an instantiated
+// generic), for hover, on the occurrence the name's token made.
+func (c *Checker) setUseType(tok lexer.Token, t Type) {
+	occ := c.index.Occurrences
+	for i := len(occ) - 1; i >= 0 && i >= len(occ)-8; i-- {
+		if occ[i].Tok == tok {
+			occ[i].Type = t
+			return
+		}
+	}
 }

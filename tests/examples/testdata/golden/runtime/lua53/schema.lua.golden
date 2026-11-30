@@ -54,6 +54,15 @@ local function jsonType(v)
     return t
 end
 
+local function classOf(t)
+    local cls = t.class
+    if type(cls) == "function" then
+        cls = cls()
+        t.class = cls
+    end
+    return cls
+end
+
 local function typeName(t)
     local k = t.k
     if k == "array" then
@@ -61,7 +70,7 @@ local function typeName(t)
     elseif k == "map" then
         return "table<string, " .. typeName(t.of) .. ">"
     elseif k == "class" then
-        local reg = registry[t.class]
+        local reg = registry[classOf(t)]
         return reg and reg.name or "class"
     elseif k == "object" then
         return t.name or "object"
@@ -204,7 +213,7 @@ local function convert(t, v, segments, opts, owner, field)
         segments[n] = nil
         return out
     elseif k == "class" then
-        return fromPlainWith(t.class, v, segments, opts)
+        return fromPlainWith(classOf(t), v, segments, opts)
     elseif k == "object" then
         return fromPlainWith(nil, v, segments, opts, t)
     end
@@ -220,7 +229,7 @@ local function missing(f, segments, opts, owner)
     end
     local t = f.t
     if t and t.k == "class" then
-        return fromPlainWith(t.class, {}, segments, opts)
+        return fromPlainWith(classOf(t), {}, segments, opts)
     end
     if f.optional or t and t.k == "any" then
         return nil

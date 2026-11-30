@@ -1,0 +1,108 @@
+-- Typed save data, compiled by lunar: @serializable classes save with
+-- json.encode and load with json.load.
+import * as json from "lunar/json"
+import { serializable, transient } from "lunar/schema"
+
+enum Light
+    Lantern = "lantern"
+    Torch = "torch"
+end
+
+@serializable({ version = 2 })
+class SaveGame
+    map: string = "innsmouth_docks"
+    sanity: number = 100
+    light: Light = Light.Lantern
+    mood: "calm" | "afraid" = "calm"
+    inventory: Inventory = Inventory()
+    flags: table<string, boolean> = {}
+    notes?: string[]
+
+    -- An engine handle: not saved, rebuilt after loading.
+    @transient
+    lantern: any = nil
+
+    @transient
+    frames: number = 0
+
+    static migrate(raw: table<string, any>, from: number): table<string, any>
+        if from < 2 then
+            raw.sanity = 50
+        end
+        if raw.broken then
+            error("cannot migrate a broken save")
+        end
+        return raw
+    end
+
+    onLoaded(): void
+        self.lantern = "rebuilt"
+    end
+end
+
+-- Declared after SaveGame, which holds one.
+@serializable
+class Inventory
+    items: string[] = {}
+    oil: number = 1.0
+end
+
+@serializable({ version = 1 })
+class Settings
+    volume: number = 0.5
+end
+
+@serializable
+class Quest
+    title: string = ""
+    subs: Quest[] = {}
+end
+
+@serializable
+class Badge
+    id: string
+end
+
+-- Nested classes and an empty inventory round-trip; transient fields are
+-- left out, then come back as their default and are rebuilt by onLoaded.
+local game = SaveGame()
+game.lantern = "a handle"
+game.frames = 99
+local text = json.encode(game)
+assert(text == '{"$version":2,"flags":{},"inventory":{"items":[],"oil":1.0},"light":"lantern","map":"innsmouth_docks","mood":"calm","sanity":100}', text)
+local loaded = json.load(SaveGame, text)
+assert(loaded.inventory.oil == 1.0 and #loaded.inventory.items == 0 and loaded.frames == 0 and loaded.lantern == "rebuilt")
+assert(json.encode(loaded) == text)
+game.inventory.items = { "key", "map" }
+game.notes = { "the docks are quiet" }
+local again = json.load(SaveGame, json.encode(game))
+assert(again.inventory.items[2] == "map" and again.notes[1] == "the docks are quiet")
+
+-- Versions: an older save goes through migrate; one without a migrate
+-- takes the defaults; a newer one is refused; a migrate that fails says so.
+assert(json.load(SaveGame, '{"$version":1}').sanity == 50)
+assert(json.load(Settings, '{}').volume == 0.5)
+local _, newer = json.tryLoad(SaveGame, '{"$version":3}')
+assert(newer and newer.code == "version-too-new")
+local _, broken = json.tryLoad(SaveGame, '{"$version":1,"broken":true}')
+assert(broken and broken.code == "migrate-failed" and broken.message:find("cannot migrate a broken save", 1, true))
+
+-- Unknown fields, invalid values, missing fields.
+assert(json.load(SaveGame, '{"$version":2,"extra":1}').map == "innsmouth_docks")
+local _, unknown = json.tryLoad(SaveGame, '{"$version":2,"extra":1}', { unknownFields = "error" })
+assert(unknown and unknown.code == "schema" and unknown.path == "$.extra")
+local _, lamp = json.tryLoad(SaveGame, '{"$version":2,"light":"lamp"}')
+assert(lamp and lamp.path == "$.light" and lamp.message:find('expected one of "lantern", "torch", got "lamp"', 1, true), lamp and lamp.message)
+local _, deep = json.tryLoad(SaveGame, '{"$version":2,"inventory":{"items":["a",3]}}')
+assert(deep and deep.path == "$.inventory.items[2]")
+local _, missing = json.tryLoad(Badge, "{}")
+assert(missing and missing.code == "missing-field" and missing.path == "$.id")
+
+-- A class holding itself.
+local q = Quest()
+q.title = "main"
+local side = Quest()
+side.title = "side"
+q.subs = { side }
+local q2 = json.load(Quest, json.encode(q))
+assert(q2.subs[1].title == "side" and #q2.subs[1].subs == 0)

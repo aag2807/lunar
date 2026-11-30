@@ -1,0 +1,43 @@
+-- What saved data cannot hold is refused at the field, naming it.
+import { serializable, transient, schemaOf } from "lunar/schema"
+
+class Plain
+    x: number = 1
+end
+
+@serializable
+class Bad
+    onHit: (n: number) => void = function(n: number) end
+    pick: Plain | string = "a"
+    holes: (number?)[] = {}
+    byIndex: table<number, string> = {}
+    plain: Plain = Plain()
+
+    @transient
+    callback: (n: number) => void = function(n: number) end
+end
+-- error: Field 'onHit' of 'Bad': a function cannot be saved; mark the field @transient
+-- error: Field 'pick' of 'Bad': a union holding 'Plain' cannot be saved
+-- error: Field 'holes' of 'Bad': an array of
+-- error: Field 'byIndex' of 'Bad': 'table<number, string>' cannot be saved: a table keyed by numbers is an array, string[]
+-- error: Field 'plain' of 'Bad': 'Plain' is used in saved data but is not @serializable
+
+interface Node
+    value: number
+    next?: Node
+end
+local s = schemaOf<Node>()
+-- error: 'Node' holds itself, which an interface cannot be saved as; make it a @serializable class
+
+@serializable
+class Box<T>
+    v?: T
+end
+-- error: 'Box' is generic, and a generic class cannot be @serializable
+
+local v = 2
+@serializable({ version = v })
+class Versioned
+    x: number = 1
+end
+-- error: @serializable takes a literal options table, { version = 2 }, with an integer version

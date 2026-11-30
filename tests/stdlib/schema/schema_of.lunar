@@ -1,0 +1,37 @@
+-- schemaOf<T>() is the schema of a type, written by the compiler.
+import * as json from "lunar/json"
+import { schemaOf, validate } from "lunar/schema"
+
+interface Stats
+    atk: number
+    def: number
+end
+
+enum Rank
+    Grunt
+    Elite = 10
+    Boss
+end
+
+interface EnemyDef
+    name: string
+    hp: number
+    kind: "brute" | "imp"
+    rank: Rank
+    level: number | string
+    stats: Stats
+    drops?: string[]
+    tags: table<string, boolean>
+end
+
+local def = json.decodeAs(schemaOf<EnemyDef>(),
+    '{"name":"imp","hp":3,"kind":"imp","rank":11,"level":"x","stats":{"atk":1,"def":2},"tags":{}}')
+assert(def.name == "imp" and def.rank == 11 and def.stats.def == 2 and def.drops == nil)
+local ok = pcall(json.decodeAs, schemaOf<EnemyDef>(), '{"name":"imp","hp":3,"kind":"ghost","rank":0,"level":1,"stats":{"atk":1,"def":2},"tags":{}}')
+assert(not ok)
+local okRank = pcall(json.decodeAs, schemaOf<EnemyDef>(), '{"name":"imp","hp":3,"kind":"imp","rank":5,"level":1,"stats":{"atk":1,"def":2},"tags":{}}')
+assert(not okRank, "5 is no Rank")
+local okLevel = pcall(validate, schemaOf<EnemyDef>(), { name = "imp", hp = 3, kind = "imp", rank = 0, level = true, stats = { atk = 1, def = 2 }, tags = {} })
+assert(not okLevel, "a level is a number or a string")
+local s = schemaOf<Stats>()
+assert(s.k == "object" and validate(s, { atk = 1, def = 2 }).atk == 1)

@@ -1,0 +1,56 @@
+-- Typed save data: a @serializable class saves with json.encode and loads
+-- with json.load. The engine reads and writes the files; the script turns
+-- the game into text and back.
+import * as json from "lunar/json"
+import { serializable, transient } from "lunar/schema"
+
+@serializable
+class Inventory
+    items: string[] = {}
+    oil: number = 1.0
+end
+
+@serializable({ version = 2 })
+class SaveGame
+    map: string = "innsmouth_docks"
+    sanity: number = 100
+    inventory: Inventory = Inventory()
+    flags: table<string, boolean> = {}
+
+    -- Rebuilt after loading, so not saved.
+    @transient
+    lantern: string = "none"
+
+    -- Saves from version 1 had no sanity.
+    static migrate(raw: table<string, any>, from: number): table<string, any>
+        if from < 2 then
+            raw.sanity = 75
+        end
+        return raw
+    end
+
+    onLoaded(): void
+        self.lantern = "lit"
+    end
+end
+
+local game = SaveGame()
+game.map = "marsh_gate"
+game.inventory.items = { "brass key" }
+game.flags.met_keeper = true
+
+local text = json.encode(game, { indent = 2 })
+print(text)
+
+local loaded = json.load(SaveGame, text)
+print(loaded.map, loaded.inventory.items[1], loaded.lantern)
+assert(loaded.map == "marsh_gate" and loaded.flags.met_keeper and loaded.lantern == "lit")
+
+-- An old save, from before sanity: migrate fills it in.
+local old = json.load(SaveGame, '{"$version": 1, "map": "docks"}')
+assert(old.sanity == 75 and old.inventory.oil == 1.0)
+
+-- A save from a newer build is refused, not misread.
+local newer, err = json.tryLoad(SaveGame, '{"$version": 9}')
+assert(newer == nil and err ~= nil and err.code == "version-too-new")
+print(err.message)

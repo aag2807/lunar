@@ -93,6 +93,11 @@ unsupported.
   JSONTestSuite), `null`, `[]`/`{}` and integers kept apart, sorted output,
   errors with line and column or path ([docs/STDLIB_JSON.md](docs/STDLIB_JSON.md)).
   Imported as `lunar/json`, it is written with the build only when used
+- Typed save data: a `@serializable` class saves with `json.encode` and
+  loads with `json.load(Class, text)`; the compiler writes its schema, so
+  loading checks every field and fills in defaults, with versions and
+  `migrate`, `@transient` fields and `onLoaded`; `schemaOf<T>()` checks data
+  against an interface ([docs/STDLIB_JSON.md](docs/STDLIB_JSON.md#typed-save-data))
 - Data files that end in `return { ... }`, loaded with no libraries opened
   (`examples/data/`, checked by `tests/host`)
 - Optional fields (`speed: number?` or `speed?: number`) may be left out of a

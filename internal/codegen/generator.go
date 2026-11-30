@@ -1251,6 +1251,11 @@ func (g *Generator) generateClassDeclaration(node *ast.ClassDeclaration) string 
 		for i := len(node.Decorators) - 1; i >= 0; i-- {
 			decorator := node.Decorators[i]
 			output.WriteString(g.generateIndent())
+			// lunar/schema's @serializable is given the class's schema too.
+			target := className
+			if decorator.Schema != nil {
+				target = className + ", " + g.schemaLiteral(decorator.Schema)
+			}
 			if len(decorator.Arguments) > 0 {
 				// Decorator with arguments: ClassName = decoratorName(args)(ClassName)
 				output.WriteString(fmt.Sprintf("%s = %s(", className, decorator.Name.Value))
@@ -1259,10 +1264,10 @@ func (g *Generator) generateClassDeclaration(node *ast.ClassDeclaration) string 
 					args[j] = g.generateExpression(arg)
 				}
 				output.WriteString(strings.Join(args, ", "))
-				output.WriteString(fmt.Sprintf(")(%s)\n", className))
+				output.WriteString(fmt.Sprintf(")(%s)\n", target))
 			} else {
 				// Simple decorator: ClassName = decoratorName(ClassName)
-				output.WriteString(fmt.Sprintf("%s = %s(%s)\n", className, decorator.Name.Value, className))
+				output.WriteString(fmt.Sprintf("%s = %s(%s)\n", className, decorator.Name.Value, target))
 			}
 		}
 		output.WriteString("\n")
@@ -1793,6 +1798,10 @@ func (g *Generator) usesImplicitSelf(dotExpr *ast.DotExpression, property string
 
 // generateCallExpression generates code for a function call
 func (g *Generator) generateCallExpression(node *ast.CallExpression) string {
+	// lunar/schema's schemaOf<T>() is the schema of T itself.
+	if node.Schema != nil {
+		return g.schemaLiteral(node.Schema)
+	}
 	// super(...) inside a constructor runs the parent's constructor and copies
 	// the fields it set onto the instance being built. Without this it compiled
 	// to a bare `Parent(args)` call, which is not even a function in the

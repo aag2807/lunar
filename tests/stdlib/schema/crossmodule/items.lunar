@@ -1,0 +1,7 @@
+import { serializable } from "lunar/schema"
+
+@serializable
+export class Item
+    name: string = "stick"
+    weight: number = 1
+end

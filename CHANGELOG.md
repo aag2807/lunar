@@ -12,6 +12,12 @@
   line and column or path, pull events, and a contract for engines that
   supply their own (`hostModules`). It is written with the build as
   `lunar/json.lua` only while a script imports it. See docs/STDLIB_JSON.md.
+- `@serializable` and `@transient` from `lunar/schema`, and `schemaOf<T>()`:
+  the compiler writes a class's or an interface's schema from its types, so
+  a `@serializable` class saves with `json.encode(obj)` and loads with
+  `json.load(Class, text)`, and what saved data cannot hold (a function, a
+  union with a class, `table<number, V>`, a class that is not serializable,
+  ...) is a compile error at the field. See docs/STDLIB_JSON.md#typed-save-data.
 - `lunar/schema`: schemas built with `S`, `json.decodeAs` and `validate`
   checking decoded data with paths in their errors, and the runtime of typed
   save data: a class registered with its schema saves with `json.encode`
@@ -23,6 +29,8 @@
 - `T?` where `T` is a union refused the union's members: `local a: (number |
   string)? = 1` was an error. It is `T | nil`, flattened, as written out.
 - `name?: T` where `T` is a union refused the union's members, as `T?` did.
+- Hover on a generic function called with type arguments showed its
+  generic signature; it shows the instantiated one.
 - An exported function named like a Lua global (`export function load`) was
   checked as a definition of that global; it is the module's own.
 - A generic interface from another module (`core.Box<number>`) lost its

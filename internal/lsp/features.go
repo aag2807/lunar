@@ -122,8 +122,10 @@ func (s *Server) hover(uri string, pos Position) (interface{}, error) {
 	}
 	r := s.tokenRange(occ.Tok)
 	sym := occ.Sym
-	// A member used on an instance (Slot<number>) has the instance's type.
-	if occ.Type != nil && (sym.Kind == types.SymProperty || sym.Kind == types.SymMethod) {
+	// A member used on an instance (Slot<number>) has the instance's type,
+	// and a generic function called with type arguments
+	// (schemaOf<SaveGame>) the instantiated one.
+	if occ.Type != nil && (sym.Kind == types.SymProperty || sym.Kind == types.SymMethod || sym.Kind == types.SymFunction) {
 		shown := *sym
 		shown.Type = occ.Type
 		sym = &shown

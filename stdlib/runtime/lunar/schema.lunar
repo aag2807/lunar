@@ -69,6 +69,18 @@ local function jsonType(v: any): string
     return t
 end
 
+-- classOf is the class a { k = "class" } schema names: the compiler
+-- writes it as a function returning the class, which may be declared after
+-- the schema; it is called once.
+local function classOf(t: any): any
+    local cls = t.class
+    if type(cls) == "function" then
+        cls = cls()
+        t.class = cls
+    end
+    return cls
+end
+
 -- typeName names a schema type in messages, as the compiler writes it.
 local function typeName(t: any): string
     local k = t.k
@@ -77,7 +89,7 @@ local function typeName(t: any): string
     elseif k == "map" then
         return "table<string, " .. typeName(t.of) .. ">"
     elseif k == "class" then
-        local reg = registry[t.class]
+        local reg = registry[classOf(t)]
         return reg and reg.name or "class"
     elseif k == "object" then
         return t.name or "object"
@@ -230,7 +242,7 @@ local function convert(t: any, v: any, segments: any, opts: any, owner: string, 
         segments[n] = nil
         return out
     elseif k == "class" then
-        return fromPlainWith(t.class, v, segments, opts)
+        return fromPlainWith(classOf(t), v, segments, opts)
     elseif k == "object" then
         return fromPlainWith(nil, v, segments, opts, t)
     end
@@ -248,7 +260,7 @@ local function missing(f: any, segments: any, opts: any, owner: string): any
     end
     local t = f.t
     if t and t.k == "class" then
-        return fromPlainWith(t.class, {}, segments, opts)
+        return fromPlainWith(classOf(t), {}, segments, opts)
     end
     if f.optional or (t and t.k == "any") then
         return nil

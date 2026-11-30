@@ -914,6 +914,9 @@ type ClassType struct {
 	Constructor        *FunctionType            // Constructor signature
 	Implements         []*InterfaceType
 	IsAbstract         bool // Whether class is abstract
+	// Schema is the class's schema when it is lunar/schema's
+	// @serializable.
+	Schema *ast.Schema
 	// InstanceDecorator names a class decorator that returns
 	// InstanceOf<T> (a singleton): the class's name then holds an instance,
 	// checked as one, and cannot construct.
@@ -1548,6 +1551,8 @@ type EnumType struct {
 	// value when it is a string literal.
 	Order        []string
 	StringValues map[string]string
+	// NumberValues are the members' values when they are numbers.
+	NumberValues map[string]float64
 }
 
 func (t *EnumType) String() string {

@@ -139,6 +139,88 @@ The types `json.JsonValue`, `json.JsonNull`, `json.JsonObject`,
 `json.JsonArray`, `json.JsonError`, `json.DecodeOptions` and
 `json.EncodeOptions` are exported for annotations.
 
+## Typed save data
+
+A class marked `@serializable` (from `lunar/schema`) saves with
+`json.encode(obj)` and loads with `json.load(Class, text)`. The compiler
+writes the class's schema from its fields and their types, so a save holds
+exactly the fields and a load checks every one.
+
+```lunar
+import * as json from "lunar/json"
+import { serializable, transient } from "lunar/schema"
+
+@serializable
+class Inventory
+    items: string[] = {}
+    oil: number = 1.0
+end
+
+@serializable({ version = 2 })
+class SaveGame
+    map: string = "innsmouth_docks"
+    sanity: number = 100
+    inventory: Inventory = Inventory()
+    flags: table<string, boolean> = {}
+
+    -- an engine handle, rebuilt after loading
+    @transient
+    lantern: any = nil
+
+    static migrate(raw: table<string, any>, from: number): table<string, any>
+        if from < 2 then
+            raw.sanity = 100
+        end
+        return raw
+    end
+
+    onLoaded(): void
+        self.lantern = "lit"
+    end
+end
+
+local game = SaveGame()
+local text = json.encode(game, { indent = 2 })
+local loaded = json.load(SaveGame, text)
+print(loaded.map, loaded.sanity)
+```
+
+- **Saving** writes the fields in the order declared (a parent class's
+  first), keys sorted, `"$version"` when the class has a version, `[]` for an
+  empty array field and `{}` for an empty map. A `@transient` field is not
+  written. A required field that is `nil` is an `unencodable` error.
+- **Loading** builds the instance without running the constructor. A field
+  missing from the text (or `null`) takes its initial value when that is a
+  literal, a table of literals or an enum member; a field of a
+  `@serializable` class takes that class's defaults; an optional field
+  (`notes?: string[]`) stays `nil`; anything else is a `missing-field` error.
+  A `@transient` field takes its initial value. Unknown keys are ignored, so
+  old saves load in new builds (`unknownFields = "error"` refuses them).
+- **Versions:** a save newer than the class is refused (`version-too-new`),
+  so an old build cannot eat a newer save. An older one goes through the
+  class's `static migrate(raw, from)` once, with the plain table and its
+  version; an error in it is `migrate-failed`. Without a `migrate`, defaults
+  fill in what the older save lacks.
+- **`onLoaded()`**, when the class has one, runs once every field is set,
+  inner objects first: the place to rebuild what was not saved.
+- Errors name the field and its path: `Field 'sanity' of 'SaveGame' must be
+  'number', got 'string' ($.sanity)`; `$.light: expected one of "lantern",
+  "torch", got "lamp"`.
+
+What a field may be: `number`, `string`, `boolean`, `any`, unions of string
+or number literals and enums (saved as their values), unions of those
+primitives, arrays (`T[]`), maps (`table<string, V>`), optional fields,
+interfaces (saved as objects), and `@serializable` classes. The compiler
+refuses, at the field: a function (mark it `@transient`), a union holding a
+class or an object, `(T?)[]`, `table<number, V>` (use an array), an
+interface that holds itself (use a class), a generic class, and a class that
+is not `@serializable`. `@serializable`'s options are a literal, `{ version
+= 2 }`.
+
+`schemaOf<T>()` is the schema of a class or interface, written by the
+compiler where it is called: `json.decodeAs(schemaOf<EnemyDef>(), text)`
+checks level data against an interface.
+
 ## Schemas
 
 `lunar/schema` checks decoded data against a schema. `S` builds one, and

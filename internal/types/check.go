@@ -2037,8 +2037,12 @@ func (c *Checker) resolveTypeExpression(expr ast.Expression) Type {
 		return &TypeGuardType{GuardedType: guardedType}
 
 	case *ast.OptionalType:
-		// Optional type T? is syntactic sugar for T | nil
+		// Optional type T? is syntactic sugar for T | nil, flattened as
+		// that is: (number | string)? is number | string | nil.
 		baseType := c.resolveTypeExpression(node.Type)
+		if u, ok := baseType.(*UnionType); ok {
+			return &UnionType{Types: append(append([]Type{}, u.Types...), Nil)}
+		}
 		return &UnionType{Types: []Type{baseType, Nil}}
 
 	case *ast.KeyofType:
@@ -8538,49 +8542,44 @@ func (c *Checker) checkDecorator(decorator *ast.Decorator) {
 		return
 	}
 
-	// For decorator factories, check the argument types
-	// The decorator factory receives the decorator arguments
-	expectedArgs := len(funcType.Parameters)
+	// For decorator factories, check the arguments as a call's: optional
+	// parameters may be left out, and a rest parameter takes each argument
+	// past the fixed ones.
+	fixed, rest := splitRest(funcType)
 	actualArgs := len(decorator.Arguments)
-
-	// Count required parameters (non-optional)
 	requiredParams := 0
-	for _, param := range funcType.Parameters {
-		if _, isOptional := param.(*OptionalType); !isOptional {
-			requiredParams++
+	for i := range fixed {
+		optional := funcType.Untyped || i < len(funcType.OptionalParams) && funcType.OptionalParams[i]
+		if !optional {
+			requiredParams = i + 1
 		}
 	}
-
-	if actualArgs < requiredParams || actualArgs > expectedArgs {
-		if requiredParams == expectedArgs {
-			c.addError(
-				fmt.Sprintf("Decorator '%s' expects %d arguments, got %d", decoratorName, expectedArgs, actualArgs),
-				decorator.Token,
-			)
-		} else {
-			c.addError(
-				fmt.Sprintf("Decorator '%s' expects %d-%d arguments, got %d", decoratorName, requiredParams, expectedArgs, actualArgs),
-				decorator.Token,
-			)
+	if actualArgs < requiredParams || rest == nil && actualArgs > len(fixed) {
+		switch {
+		case rest != nil:
+			c.addError(fmt.Sprintf("Decorator '%s' expects at least %d arguments, got %d", decoratorName, requiredParams, actualArgs), decorator.Token)
+		case requiredParams == len(fixed):
+			c.addError(fmt.Sprintf("Decorator '%s' expects %d arguments, got %d", decoratorName, len(fixed), actualArgs), decorator.Token)
+		default:
+			c.addError(fmt.Sprintf("Decorator '%s' expects %d-%d arguments, got %d", decoratorName, requiredParams, len(fixed), actualArgs), decorator.Token)
 		}
 		return
 	}
 
 	// Check argument types
 	for i, arg := range decorator.Arguments {
-		argType := c.typeOf(arg)
-		if i < len(funcType.Parameters) {
-			paramType := funcType.Parameters[i]
-			// Unwrap optional type for comparison
-			if optType, ok := paramType.(*OptionalType); ok {
-				paramType = optType.BaseType
-			}
-			if !argType.IsAssignableTo(paramType) {
-				c.addError(
-					fmt.Sprintf("Decorator argument type mismatch: expected %s, got %s", paramType.String(), argType.String()),
-					decorator.Token,
-				)
-			}
+		paramType := rest
+		if i < len(fixed) {
+			paramType = fixed[i]
+		}
+		if paramType == nil {
+			continue
+		}
+		if argType := c.typeOf(arg); !argType.IsAssignableTo(paramType) {
+			c.addError(
+				fmt.Sprintf("Decorator argument type mismatch: expected %s, got %s", paramType.String(), argType.String()),
+				decorator.Token,
+			)
 		}
 	}
 }

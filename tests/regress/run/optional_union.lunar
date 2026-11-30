@@ -1,0 +1,21 @@
+-- T? where T is a union takes every member of the union, and nil: in
+-- assignments, returns, multiple returns and parameters.
+type N = number | string
+
+local a: N? = 1
+local b: (number | string)? = "x"
+local c: N? = nil
+a = "now a string"
+
+local function f(x: N?): N?
+    return x
+end
+
+local function pair(): (N?, string?)
+    return 1, nil
+end
+
+local p, q = pair()
+assert(a == "now a string" and b == "x" and c == nil)
+assert(f(2) == 2 and f("s") == "s" and f(nil) == nil)
+assert(p == 1 and q == nil)

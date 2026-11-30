@@ -707,8 +707,10 @@ module.exports = grammar({
         $.template_literal_type,
       ),
 
+    // A lone name has no associativity, so `(n?` can still be either the
+    // optional parameter of an arrow type or an optional tuple element.
     type_identifier: ($) =>
-      prec.right(seq($._identifier_like, repeat(seq('.', $._identifier_like)))),
+      choice($._identifier_like, prec.right(seq($._identifier_like, repeat1(seq('.', $._identifier_like))))),
 
     generic_type: ($) => prec(1, seq($.type_identifier, $.type_arguments)),
 

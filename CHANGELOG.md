@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `T?` where `T` is a union refused the union's members: `local a: (number |
+  string)? = 1` was an error. It is `T | nil`, flattened, as written out.
+- A decorator factory's arguments are checked as a call's: an optional
+  parameter may be left out (`@tag("a")` with `tag(label, extra?)`), and a
+  rest parameter takes each argument (`@opts({ a = 1 }, 2)` with
+  `opts(...)`).
+
 ## 2.1.3 (2026-11-26)
 
 ### Added

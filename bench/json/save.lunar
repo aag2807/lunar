@@ -1,0 +1,72 @@
+-- The synthetic Phosphor-style save the benchmarks load: about 1 MB of
+-- nested @serializable objects (an inventory, a flags map, 2,000 world
+-- objects with their state).
+import * as json from "lunar/json"
+import { serializable } from "lunar/schema"
+
+@serializable
+class Item
+    name: string = ""
+    weight: number = 1
+    tags: string[] = {}
+end
+
+@serializable
+class Inventory
+    items: Item[] = {}
+    oil: number = 1.0
+end
+
+@serializable
+class WorldObject
+    id: string = ""
+    kind: "door" | "chest" | "lamp" | "npc" = "door"
+    x: number = 0
+    y: number = 0
+    open: boolean = false
+    state: table<string, number> = {}
+    note?: string
+end
+
+@serializable({ version = 3 })
+export class SaveGame
+    map: string = ""
+    sanity: number = 100
+    inventory: Inventory = Inventory()
+    flags: table<string, boolean> = {}
+    objects: WorldObject[] = {}
+end
+
+local kinds: ("door" | "chest" | "lamp" | "npc")[] = { "door", "chest", "lamp", "npc" }
+
+export function makeGame(): SaveGame
+    local game = SaveGame()
+    game.map = "innsmouth_docks"
+    for i = 1, 1000 do
+        local item = Item()
+        item.name = "item_" .. i
+        item.weight = i * 0.25
+        item.tags = { "loot", "tier" .. (i % 5), "found_in_" .. (i % 40), "rarity_" .. (i % 7) }
+        table.insert(game.inventory.items, item)
+    end
+    for i = 1, 3000 do
+        game.flags["quest_flag_" .. i] = i % 3 == 0
+    end
+    for i = 1, 2000 do
+        local o = WorldObject()
+        o.id = "obj_" .. i
+        o.kind = kinds[i % 4 + 1]
+        o.x = i * 1.5
+        o.y = -i * 0.75
+        o.open = i % 2 == 0
+        o.state = { hp = i % 100, ticks = i * 7, light = (i % 10) / 10, dread = (i % 13) / 13, seen = i % 50,
+            last_visit = i * 1000 + 17, noise = (i % 17) / 17, warmth = (i % 23) / 23, locks = i % 4, fuel = i % 90 }
+        o.note = "something moved behind the " .. o.kind .. " at dusk, near tile " .. i .. ", and the lamps flickered twice"
+        table.insert(game.objects, o)
+    end
+    return game
+end
+
+export function encode(game: SaveGame): string
+    return json.encode(game)
+end

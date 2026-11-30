@@ -1,3 +1,6 @@
 [submodule "external/JSONTestSuite"]
 	path = external/JSONTestSuite
 	url = https://github.com/nst/JSONTestSuite
+[submodule "external/simdjson-data"]
+	path = external/simdjson-data
+	url = https://github.com/simdjson/simdjson-data

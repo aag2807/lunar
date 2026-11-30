@@ -18,6 +18,9 @@
   `json.load(Class, text)`, and what saved data cannot hold (a function, a
   union with a class, `table<number, V>`, a class that is not serializable,
   ...) is a compile error at the field. See docs/STDLIB_JSON.md#typed-save-data.
+- Benchmarks for `lunar/json` against lunajson and rxi/json.lua
+  (`bench/json/run.sh`, a weekly `bench` workflow); results and the targets
+  they miss, with why, in bench/json/RESULTS.md.
 - `lunar/schema`: schemas built with `S`, `json.decodeAs` and `validate`
   checking decoded data with paths in their errors, and the runtime of typed
   save data: a class registered with its schema saves with `json.encode`

@@ -2,7 +2,7 @@ local decode, tryDecode, events, encode, tryEncode, load, tryLoad, decodeAs, arr
 
 local core = require("lunar._core")
 
-local byte, char, find, sub, format, rep, gsub = string.byte, string.char, string.find, string.sub, string.format, string.rep, string.gsub
+local byte, char, find, sub, format, rep, gsub, smatch = string.byte, string.char, string.find, string.sub, string.format, string.rep, string.gsub, string.match
 
 local concat, sort, insert = table.concat, table.sort, table.insert
 
@@ -117,7 +117,7 @@ local function hex4(text, pos)
     return tonumber(digits, 16)
 end
 
-local function scanString(text, pos)
+local function scanString(text, pos, utf8ok)
     local start = pos + 1
     local stop = find(text, STRING_STOP, start)
     if not stop then
@@ -126,7 +126,9 @@ local function scanString(text, pos)
     local c = byte(text, stop)
     if c == 34 then
         local s = sub(text, start, stop - 1)
-        checkUtf8(s, text, start)
+        if not utf8ok then
+            checkUtf8(s, text, start)
+        end
         return s, stop + 1
     end
     local buf = {}
@@ -142,7 +144,9 @@ local function scanString(text, pos)
         end
         if stop > i then
             local piece = sub(text, i, stop - 1)
-            checkUtf8(piece, text, i)
+            if not utf8ok then
+                checkUtf8(piece, text, i)
+            end
             n = n + 1
             buf[n] = piece
         end
@@ -184,47 +188,36 @@ local function scanString(text, pos)
 end
 
 local function scanNumber(text, pos, floats)
-    local p = pos
-    if byte(text, p) == 45 then
-        p = p + 1
-    end
-    local c = byte(text, p)
-    if c == 48 then
-        p = p + 1
-    elseif c and c >= 49 and c <= 57 then
-        local _, last = find(text, "^%d*", p + 1)
-        p = last + 1
-    else
+    local token, after = smatch(text, "^(-?%d+%.?%d*)([-+.%a]?)", pos)
+    if not token then
         failAt("invalid-number", "a number needs a digit after '-'", text, pos)
     end
     local integral = true
-    if byte(text, p) == 46 then
-        local _, last = find(text, "^%d+", p + 1)
-        if not last then
-            failAt("invalid-number", "a number needs digits after '.'", text, pos)
+    if after ~= "" then
+        if after ~= "e" and after ~= "E" then
+            failAt("invalid-number", "not a number", text, pos)
         end
-        p = last + 1
-        integral = false
-    end
-    c = byte(text, p)
-    if c == 101 or c == 69 then
-        p = p + 1
-        c = byte(text, p)
-        if c == 43 or c == 45 then
-            p = p + 1
-        end
-        local _, last = find(text, "^%d+", p)
-        if not last then
+        token, after = smatch(text, "^(-?%d+%.?%d*[eE][-+]?%d+)([-+.%a]?)", pos)
+        if not token or after ~= "" then
             failAt("invalid-number", "a number needs digits in its exponent", text, pos)
         end
-        p = last + 1
         integral = false
     end
-    c = byte(text, p)
-    if c and (c == 46 or c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122) then
-        failAt("invalid-number", "not a number", text, pos)
+    local b1, b2, b3 = byte(token, 1, 3)
+    if b1 == 45 then
+        b1, b2 = b2, b3
     end
-    local token = sub(text, pos, p - 1)
+    if b1 == 48 and b2 and b2 >= 48 and b2 <= 57 then
+        failAt("invalid-number", "a number cannot start with 0", text, pos)
+    end
+    local dot = find(token, ".", 1, true)
+    if dot then
+        local d = byte(token, dot + 1)
+        if not d or d < 48 or d > 57 then
+            failAt("invalid-number", "a number needs digits after '.'", text, pos)
+        end
+        integral = false
+    end
     local value = tonumber(token)
     if value == huge or value == - huge then
         failAt("number-out-of-range", "a number is too large", text, pos)
@@ -232,11 +225,11 @@ local function scanNumber(text, pos, floats)
     if integral then
         if token == "-0" then
             value = - 0.0
-        elseif floats and mathtype(value) == "integer" then
+        elseif floats then
             value = value + 0.0
         end
     end
-    return value, p
+    return value, pos + # token
 end
 
 local function scanLiteral(text, pos)
@@ -289,50 +282,77 @@ local function decodeText(text, opts)
     if pos > len then
         expected("a value", text, pos)
     end
+    local utf8ok = not find(text, HIGH_BYTE) or utf8len(text) ~= nil and not find(text, SURROGATE_UTF8)
+    local function quick(at)
+        local stop = find(text, STRING_STOP, at + 1)
+        if stop and byte(text, stop) == 34 then
+            local s = sub(text, at + 1, stop - 1)
+            if not utf8ok then
+                checkUtf8(s, text, at + 1)
+            end
+            return s, stop + 1
+        end
+        return nil, at
+    end
+    local cur = nil
+    local curObject = false
+    local key = nil
+    local n = 0
     local stack = {}
-    local isObject = {}
-    local keys = {}
-    local counts = {}
+    local stackObject = {}
+    local stackKey = {}
+    local stackN = {}
     local depth = 0
     local value = nil
     while true do
         local c = byte(text, pos)
         local opened = false
         if c == 34 then
-            value, pos = scanString(text, pos)
+            value, pos = quick(pos)
+            if value == nil then
+                value, pos = scanString(text, pos, utf8ok)
+            end
         elseif c == 45 or c and c >= 48 and c <= 57 then
             value, pos = scanNumber(text, pos, floats)
         elseif c == 123 or c == 91 then
-            depth = depth + 1
-            if depth > maxDepth then
+            if depth >= maxDepth then
                 failAt("depth-limit", format("containers are nested more than %d deep (maxDepth)", maxDepth), text, pos)
             end
             local t = {}
             if mark then
                 setmetatable(t, c == 123 and objectMt or arrayMt)
             end
-            pos = skipSpace(text, pos + 1, relaxed)
-            local close = c == 123 and 125 or 93
-            if byte(text, pos) == close then
-                depth = depth - 1
+            if relaxed then
+                pos = skipSpace(text, pos + 1, relaxed)
+            else
+                pos = smatch(text, "^[ \t\r\n]*()", pos + 1)
+            end
+            local d = byte(text, pos)
+            if d == (c == 123 and 125 or 93) then
                 value = t
                 pos = pos + 1
             else
-                stack[depth] = t
-                if c == 123 then
-                    isObject[depth] = true
-                    if byte(text, pos) ~= 34 then
+                depth = depth + 1
+                stack[depth], stackObject[depth], stackKey[depth], stackN[depth] = cur, curObject, key, n
+                cur, curObject, n = t, c == 123, 0
+                if curObject then
+                    if d ~= 34 then
                         expected("a string key or '}'", text, pos)
                     end
-                    keys[depth], pos = scanString(text, pos)
-                    pos = skipSpace(text, pos, relaxed)
-                    if byte(text, pos) ~= 58 then
-                        expected("':'", text, pos)
+                    key, pos = quick(pos)
+                    if key == nil then
+                        key, pos = scanString(text, pos, utf8ok)
                     end
-                    pos = skipSpace(text, pos + 1, relaxed)
-                else
-                    isObject[depth] = false
-                    counts[depth] = 0
+                    local after = not relaxed and smatch(text, "^[ \t\r\n]*:[ \t\r\n]*()", pos)
+                    if after then
+                        pos = after
+                    else
+                        pos = skipSpace(text, pos, relaxed)
+                        if byte(text, pos) ~= 58 then
+                            expected("':'", text, pos)
+                        end
+                        pos = skipSpace(text, pos + 1, relaxed)
+                    end
                 end
                 opened = true
             end
@@ -351,47 +371,68 @@ local function decodeText(text, opts)
                     end
                     return value
                 end
-                local t = stack[depth]
-                if isObject[depth] then
-                    local k = keys[depth]
-                    if dups == "last" or rawget(t, k) == nil then
-                        t[k] = value
+                if curObject then
+                    if dups == "last" or rawget(cur, key) == nil then
+                        cur[key] = value
                     elseif dups == "error" then
-                        failAt("duplicate-key", format("the key \"%s\" appears twice", k), text, pos)
+                        failAt("duplicate-key", format("the key \"%s\" appears twice", key), text, pos)
                     end
                 else
-                    local n = counts[depth] + 1
-                    counts[depth] = n
-                    t[n] = value
+                    n = n + 1
+                    cur[n] = value
                 end
-                pos = skipSpace(text, pos, relaxed)
-                c = byte(text, pos)
-                local close = isObject[depth] and 125 or 93
-                if c == 44 then
-                    pos = skipSpace(text, pos + 1, relaxed)
-                    if relaxed and byte(text, pos) == close then
-                        c = close
-                    elseif isObject[depth] then
+                local close = curObject and 125 or 93
+                local after = not relaxed and smatch(text, "^[ \t\r\n]*,[ \t\r\n]*()", pos)
+                if after then
+                    pos = after
+                    if curObject then
                         if byte(text, pos) ~= 34 then
                             expected("a string key", text, pos)
                         end
-                        keys[depth], pos = scanString(text, pos)
-                        pos = skipSpace(text, pos, relaxed)
-                        if byte(text, pos) ~= 58 then
-                            expected("':'", text, pos)
+                        key, pos = quick(pos)
+                        if key == nil then
+                            key, pos = scanString(text, pos, utf8ok)
                         end
-                        pos = skipSpace(text, pos + 1, relaxed)
-                        break
-                    else
-                        break
+                        local colon = smatch(text, "^[ \t\r\n]*:[ \t\r\n]*()", pos)
+                        if not colon then
+                            expected("':'", text, skipSpace(text, pos, false))
+                        end
+                        pos = colon
                     end
+                    break
+                end
+                if relaxed then
+                    pos = skipSpace(text, pos, relaxed)
+                    c = byte(text, pos)
+                    if c == 44 then
+                        pos = skipSpace(text, pos + 1, relaxed)
+                        c = byte(text, pos)
+                        if c ~= close then
+                            if curObject then
+                                if c ~= 34 then
+                                    expected("a string key", text, pos)
+                                end
+                                key, pos = scanString(text, pos, utf8ok)
+                                pos = skipSpace(text, pos, relaxed)
+                                if byte(text, pos) ~= 58 then
+                                    expected("':'", text, pos)
+                                end
+                                pos = skipSpace(text, pos + 1, relaxed)
+                            end
+                            break
+                        end
+                    end
+                else
+                    pos = smatch(text, "^[ \t\r\n]*()", pos)
+                    c = byte(text, pos)
                 end
                 if c == close then
-                    value = t
+                    value = cur
+                    cur, curObject, key, n = stack[depth], stackObject[depth], stackKey[depth], stackN[depth]
                     stack[depth] = nil
                     depth = depth - 1
                     pos = pos + 1
-                elseif isObject[depth] then
+                elseif curObject then
                     expected("',' or '}'", text, pos)
                 else
                     expected("',' or ']'", text, pos)
@@ -596,6 +637,7 @@ local function encodeValue(root, opts)
     local emptyAsArray = opts.emptyTable == "array"
     local nullForInvalid = opts.invalidNumbers == "null"
     local escapePattern = opts.escapeSlash and NEEDS_ESCAPE_SLASH or NEEDS_ESCAPE
+    local plainStop = "[" .. sub(escapePattern, 2, - 2) .. char(128) .. "-" .. char(255) .. "]"
     local asciiOnly = opts.asciiOnly == true
     local decimal = opts.floatIntegral ~= "plain"
     local plainMetatables = opts.unknownMetatables == "plain"
@@ -622,6 +664,13 @@ local function encodeValue(root, opts)
         return s
     end
     local function encodeString(s, depth)
+        if not find(s, plainStop) then
+            buf[n + 1] = "\""
+            buf[n + 2] = s
+            buf[n + 3] = "\""
+            n = n + 3
+            return
+        end
         if find(s, HIGH_BYTE) and (not utf8len(s) or find(s, SURROGATE_UTF8)) then
             fail("unencodable", "a string holds bytes that are not UTF-8", depth)
         end
@@ -635,6 +684,28 @@ local function encodeValue(root, opts)
         buf[n] = "\"" .. s .. "\""
     end
     local encode
+    local keyText = {}
+    local keyAfter = {}
+    local colon = indent and ": " or ":"
+    local function keyFor(k, depth)
+        local s = keyText[k]
+        if not s then
+            if find(k, plainStop) then
+                local start = n
+                encodeString(k, depth)
+                s = concat(buf, "", start + 1, n) .. colon
+                for i = start + 1, n do
+                    buf[i] = nil
+                end
+                n = start
+            else
+                s = "\"" .. k .. "\"" .. colon
+            end
+            keyText[k] = s
+            keyAfter[k] = "," .. s
+        end
+        return s
+    end
     local function encodeTable(t, depth)
         if rawequal(t, nullValue) then
             n = n + 1
@@ -674,11 +745,17 @@ local function encodeValue(root, opts)
             fail("depth-limit", format("tables are nested more than %d deep (maxDepth)", maxDepth), depth)
         end
         local count, strings, ints, maxInt = 0, 0, 0, 0
+        local names = nil
         for k in pairs(t) do
             count = count + 1
             local kt = type(k)
             if kt == "string" then
                 strings = strings + 1
+                if names then
+                    names[strings] = k
+                else
+                    names = {k}
+                end
             elseif mathtype(k) == "integer" and k >= 1 then
                 ints = ints + 1
                 if k > maxInt then
@@ -723,8 +800,19 @@ local function encodeValue(root, opts)
                         n = n + 1
                         buf[n] = newline(inner)
                     end
-                    segments[inner] = i
-                    encode(t[i], inner)
+                    local v = t[i]
+                    if type(v) == "string" and not find(v, plainStop) then
+                        buf[n + 1] = "\""
+                        buf[n + 2] = v
+                        buf[n + 3] = "\""
+                        n = n + 3
+                    elseif mathtype(v) == "integer" then
+                        n = n + 1
+                        buf[n] = tostring(v)
+                    else
+                        segments[inner] = i
+                        encode(v, inner)
+                    end
                 end
                 if indent then
                     n = n + 1
@@ -734,10 +822,7 @@ local function encodeValue(root, opts)
                 buf[n] = "]"
             end
         else
-            local names = {}
-            for k in pairs(t) do
-                names[# names + 1] = k
-            end
+            names = names or {}
             if keyOrder then
                 local listed = {}
                 local ordered = {}
@@ -768,19 +853,32 @@ local function encodeValue(root, opts)
                 n = n + 1
                 buf[n] = "{"
                 for i, k in ipairs(names) do
-                    if i > 1 then
-                        n = n + 1
-                        buf[n] = ","
-                    end
+                    segments[inner] = k
+                    local text = keyFor(k, inner)
                     if indent then
+                        if i > 1 then
+                            n = n + 1
+                            buf[n] = ","
+                        end
                         n = n + 1
                         buf[n] = newline(inner)
+                    elseif i > 1 then
+                        text = keyAfter[k]
                     end
-                    segments[inner] = k
-                    encodeString(k, inner)
                     n = n + 1
-                    buf[n] = indent and ": " or ":"
-                    encode(t[k], inner)
+                    buf[n] = text
+                    local v = t[k]
+                    if type(v) == "string" and not find(v, plainStop) then
+                        buf[n + 1] = "\""
+                        buf[n + 2] = v
+                        buf[n + 3] = "\""
+                        n = n + 3
+                    elseif mathtype(v) == "integer" then
+                        n = n + 1
+                        buf[n] = tostring(v)
+                    else
+                        encode(v, inner)
+                    end
                 end
                 if indent then
                     n = n + 1
@@ -805,8 +903,18 @@ local function encodeValue(root, opts)
                     fail("unencodable", tostring(v) .. " is not a JSON number", depth)
                 end
                 s = "null"
+            elseif v % 1 == 0 and v > - 1e15 and v < 1e15 then
+                s = format("%d", v)
+                if decimal then
+                    s = s .. ".0"
+                end
+                if s == "0.0" and 1 / v < 0 then
+                    s = "-0.0"
+                elseif s == "0" and 1 / v < 0 then
+                    s = "-0"
+                end
             else
-                s = format("%.14g", v)
+                s = tostring(v)
                 if tonumber(s) ~= v then
                     s = format("%.17g", v)
                 end

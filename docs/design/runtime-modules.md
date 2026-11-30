@@ -8,7 +8,7 @@ before the code, from Spec A (`docs/specs/stdlib-json.md`) and the repo at
 ## Source and embedding
 
 The modules are `.lunar` files in `stdlib/runtime/lunar/`, embedded by a
-second directive in `stdlib/embed.go` (`//go:embed runtime` → `Runtime`) with
+second directive in `stdlib/embed.go` (`//go:embed all:runtime` → `Runtime`, `all:` so `_core.lunar` is kept) with
 a list of their names (`Modules`: `lunar/json`, `lunar/schema`; `_core` is
 internal). A helper reads a bundled file by its `<stdlib>/` name, a
 declaration file or a runtime module, for everything that today calls
@@ -115,4 +115,7 @@ is copied to the user's cache folder (per version) and opened from there.
   else in name order without defaults.
 - An unrecognised field type, such as a tuple, is refused with the same kind
   of message as the listed cases.
+- 9's decode and canada encode targets are missed (bench/json/RESULTS.md),
+  by less than 2x of the target, so they are reported rather than stopped
+  on. The synthetic save is 0.8 MB.
 - More deviations are added here as they are found.

@@ -30,3 +30,5 @@ end
 
 -- integers = "float": every number is a float.
 assert(math.type(json.decode("7", { integers = "float" })) == "float")
+local negz = json.decode("-0", { integers = "float" })
+assert(math.type(negz) == "float" and 1 / negz == -math.huge, "-0 stays -0.0 with integers = float")

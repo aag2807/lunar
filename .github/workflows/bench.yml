@@ -1,0 +1,35 @@
+name: bench
+
+# The lunar/json benchmarks (bench/json/run.sh): on demand and weekly. They
+# never block anything; the results are kept as an artifact.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+
+jobs:
+  bench:
+    name: lunar/json benchmarks
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Lua 5.3 and 5.4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.3 lua5.4
+
+      - name: Run
+        run: bench/json/run.sh | tee bench-results.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench-results.txt

@@ -81,3 +81,10 @@ export const registry: table<any, any> = setmetatable({}, { __mode = "k" })
 -- Functions one module plugs in for another: lunar/schema sets toPlain,
 -- which lunar/json's encoder uses for @serializable instances.
 export const hooks: table<string, any> = {}
+
+-- A schema: what a value of type T looks like, as lunar/schema checks it.
+-- __type is never set; it carries T for decodeAs and validate.
+export interface Schema<T>
+    readonly k: string
+    readonly __type?: T
+end

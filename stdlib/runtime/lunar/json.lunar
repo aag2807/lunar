@@ -60,6 +60,12 @@ export interface EncodeOptions
     unknownMetatables?: "error" | "plain"
 end
 
+export interface LoadOptions extends DecodeOptions
+    unknownFields?: "ignore" | "error"
+end
+
+export type Schema<T> = core.Schema<T>
+
 export type JsonEvent = "startObject" | "endObject" | "startArray" | "endArray" | "key" | "value"
 
 -- The Lunar version that emitted this module.
@@ -745,9 +751,13 @@ local function encodeValue(root: any, opts: any): string
         elseif mt == objectMt then
             asArray = false
         elseif mt ~= nil then
-            local toPlain = core.hooks.toPlain
-            if core.registry[mt] and toPlain then
-                encode(toPlain(t), depth)
+            local toPlainAt = core.hooks.toPlainAt
+            if core.registry[mt] and toPlainAt then
+                local at: any = {}
+                for i = 1, depth do
+                    at[i] = segments[i]
+                end
+                encode(toPlainAt(t, at), depth)
                 return
             end
             local tojson = rawget(mt, "__tojson")
@@ -940,6 +950,48 @@ end
 -- tryEncode is encode returning (nil, err) for a value JSON cannot hold.
 export function tryEncode(value: any, opts?: EncodeOptions): (string?, JsonError?)
     return tryCall(encodeValue, value, opts)
+end
+
+-- ------------------------------------------------------------ typed loading
+
+-- schemaHook is a function lunar/schema plugs into lunar/_core when a
+-- script imports it.
+local function schemaHook(name: string): any
+    local fn = core.hooks[name]
+    if not fn then
+        core.raise(core.newError("not-serializable", "json." .. name .. " needs lunar/schema: import serializable or S from it"))
+    end
+    return fn
+end
+
+local function loadText(cls: any, text: any, opts: any): any
+    return schemaHook("fromPlain")(cls, decodeText(text, opts), opts)
+end
+
+-- load decodes text into an instance of a @serializable class: missing
+-- fields take their defaults, an older save goes through the class's
+-- migrate, unknown fields are ignored (unknownFields = "error" refuses
+-- them), and onLoaded runs last.
+export function load<T>(cls: T, text: string, opts?: LoadOptions): InstanceOf<T>
+    return loadText(cls, text, opts)
+end
+
+-- tryLoad is load returning (nil, err) for text that is not a save of cls.
+export function tryLoad<T>(cls: T, text: string, opts?: LoadOptions): (InstanceOf<T>?, JsonError?)
+    local ok, result = pcall(loadText, cls, text, opts)
+    if ok then
+        return result, nil
+    end
+    if core.isError(result) then
+        return nil, result
+    end
+    error(result, 0)
+    return nil, nil
+end
+
+-- decodeAs decodes text and checks it against a schema.
+export function decodeAs<T>(schema: Schema<T>, text: string, opts?: LoadOptions): T
+    return schemaHook("validate")(schema, decodeText(text, opts), opts)
 end
 
 -- ------------------------------------------------------------ markers and guards

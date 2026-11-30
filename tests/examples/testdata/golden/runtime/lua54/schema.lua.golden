@@ -1,8 +1,517 @@
+local serializable, transient, schemaOf, toPlain, fromPlain, validate
+
 local core = require("lunar._core")
+
+local setmetatable, getmetatable, rawget, rawequal = setmetatable, getmetatable, rawget, rawequal
+
+local type, pairs, ipairs, tostring, pcall, error, next = type, pairs, ipairs, tostring, pcall, error, next
+
+local format, find, concat, sort = string.format, string.find, table.concat, table.sort
+
+local mathtype, floor = math.type, math.floor
+
+local nullValue = core.null
+
+local arrayMt = core.arrayMt
+
+local objectMt = core.objectMt
 
 local registry = core.registry
 
+local function pathOf(segments)
+    local parts = {"$"}
+    for _, seg in ipairs(segments) do
+        if type(seg) == "number" then
+            parts[# parts + 1] = "[" .. seg .. "]"
+        elseif find(seg, "^[%a_][%w_]*$") then
+            parts[# parts + 1] = "." .. seg
+        else
+            parts[# parts + 1] = format("[%q]", seg)
+        end
+    end
+    return concat(parts)
+end
+
+local function fail(code, message, segments)
+    local path = pathOf(segments)
+    local err = core.newError(code, message .. " (" .. path .. ")")
+    err.path = path
+    core.raise(err)
+end
+
+local function jsonType(v)
+    local t = type(v)
+    if t == "table" then
+        if rawequal(v, nullValue) then
+            return "null"
+        end
+        local mt = getmetatable(v)
+        if mt == arrayMt or mt == nil and v[1] ~= nil then
+            return "array"
+        end
+        return "object"
+    end
+    return t
+end
+
+local function typeName(t)
+    local k = t.k
+    if k == "array" then
+        return typeName(t.of) .. "[]"
+    elseif k == "map" then
+        return "table<string, " .. typeName(t.of) .. ">"
+    elseif k == "class" then
+        local reg = registry[t.class]
+        return reg and reg.name or "class"
+    elseif k == "object" then
+        return t.name or "object"
+    elseif k == "enum" then
+        local quoted = {}
+        for i, v in ipairs(t.values) do
+            quoted[i] = format("%q", v)
+        end
+        return concat(quoted, " | ")
+    elseif k == "literal" then
+        return format("%q", t.value)
+    elseif k == "union" then
+        local names = {}
+        for i, m in ipairs(t.of) do
+            names[i] = typeName(m)
+        end
+        return concat(names, " | ")
+    end
+    return k
+end
+
+local function deepCopy(v)
+    if type(v) ~= "table" or rawequal(v, nullValue) then
+        return v
+    end
+    local out = setmetatable({}, getmetatable(v))
+    for k, x in pairs(v) do
+        out[k] = deepCopy(x)
+    end
+    return out
+end
+
+local KINDS = {object = true, string = true, number = true, boolean = true, any = true, literal = true, enum = true, union = true, array = true, map = true, class = true}
+
+local checked = setmetatable({}, {__mode = "k"})
+
+local function checkSchema(s, where)
+    if checked[s] then
+        return
+    end
+    if type(s) ~= "table" or not KINDS[s.k] then
+        error(where .. ": not a schema (a table with k = \"object\", \"string\", ...)", 0)
+    end
+    checked[s] = true
+    if s.k == "object" then
+        if type(s.fields) ~= "table" then
+            error(where .. ": an object schema needs fields", 0)
+        end
+        for i, f in ipairs(s.fields) do
+            if type(f.name) ~= "string" then
+                error(format("%s: field %d has no name", where, i), 0)
+            end
+            if not f.transient then
+                checkSchema(f.t, where .. "." .. f.name)
+            end
+        end
+    elseif s.k == "array" or s.k == "map" then
+        checkSchema(s.of, where)
+    elseif s.k == "union" then
+        for _, m in ipairs(s.of) do
+            checkSchema(m, where)
+        end
+    end
+end
+
+local fromPlainWith
+
+local function convert(t, v, segments, opts, owner, field)
+    local k = t.k
+    if k == "any" then
+        return v
+    end
+    local function wrong()
+        if owner ~= "" then
+            fail("schema", format("Field '%s' of '%s' must be '%s', got '%s'", field, owner, typeName(t), jsonType(v)), segments)
+        end
+        fail("schema", format("expected '%s', got '%s'", typeName(t), jsonType(v)), segments)
+    end
+    if k == "string" or k == "boolean" then
+        if type(v) ~= k then
+            wrong()
+        end
+        return v
+    elseif k == "number" then
+        if type(v) ~= "number" then
+            wrong()
+        end
+        if t.integer and mathtype(v) ~= "integer" and v ~= floor(v) then
+            fail("schema", format("%s is not an integer", tostring(v)), segments)
+        end
+        if t.min and v < t.min then
+            fail("schema", format("%s is less than the minimum, %s", tostring(v), tostring(t.min)), segments)
+        end
+        if t.max and v > t.max then
+            fail("schema", format("%s is more than the maximum, %s", tostring(v), tostring(t.max)), segments)
+        end
+        return v
+    elseif k == "literal" then
+        if v ~= t.value then
+            fail("schema", format("expected %s, got %s", typeName(t), type(v) == "string" and format("%q", v) or tostring(v)), segments)
+        end
+        return v
+    elseif k == "enum" then
+        for _, allowed in ipairs(t.values) do
+            if v == allowed then
+                return v
+            end
+        end
+        fail("schema", format("expected one of %s, got %s", (typeName(t):gsub(" | ", ", ")), type(v) == "string" and format("%q", v) or jsonType(v)), segments)
+    elseif k == "union" then
+        for _, m in ipairs(t.of) do
+            local ok, result = pcall(convert, m, v, segments, opts, owner, field)
+            if ok then
+                return result
+            end
+        end
+        wrong()
+    elseif k == "array" then
+        if jsonType(v) ~= "array" and not (type(v) == "table" and next(v) == nil and getmetatable(v) ~= objectMt) then
+            wrong()
+        end
+        local out = setmetatable({}, arrayMt)
+        local n = # segments + 1
+        for i, x in ipairs(v) do
+            segments[n] = i
+            out[i] = convert(t.of, x, segments, opts, "", "")
+        end
+        segments[n] = nil
+        return out
+    elseif k == "map" then
+        if jsonType(v) ~= "object" then
+            wrong()
+        end
+        local out = setmetatable({}, objectMt)
+        local n = # segments + 1
+        for key, x in pairs(v) do
+            segments[n] = key
+            out[key] = convert(t.of, x, segments, opts, "", "")
+        end
+        segments[n] = nil
+        return out
+    elseif k == "class" then
+        return fromPlainWith(t.class, v, segments, opts)
+    elseif k == "object" then
+        return fromPlainWith(nil, v, segments, opts, t)
+    end
+    return v
+end
+
+local function missing(f, segments, opts, owner)
+    if f.default ~= nil then
+        return deepCopy(f.default)
+    end
+    if f.transient then
+        return nil
+    end
+    local t = f.t
+    if t and t.k == "class" then
+        return fromPlainWith(t.class, {}, segments, opts)
+    end
+    if f.optional or t and t.k == "any" then
+        return nil
+    end
+    fail("missing-field", format("Field '%s' of '%s' is missing", f.name, owner), segments)
+    return nil
+end
+
+fromPlainWith = function(cls, plain, segments, opts, objectSchema)
+    local s = objectSchema
+    if cls ~= nil then
+        s = registry[cls]
+        if not s then
+            local name = type(cls) == "table" and (rawget(cls, "__name") or "this class") or tostring(cls)
+            fail("not-serializable", format("'%s' is not @serializable, so it cannot be loaded", tostring(name)), segments)
+        end
+    end
+    checkSchema(s, s.name or "schema")
+    local owner = s.name or "object"
+    if jsonType(plain) ~= "object" then
+        fail("schema", format("'%s' must be an object, got '%s'", owner, jsonType(plain)), segments)
+    end
+    local version = s.version
+    if version then
+        local stored = rawget(plain, "$version") or 0
+        if type(stored) ~= "number" then
+            fail("schema", "$version must be a number", segments)
+        end
+        if stored > version then
+            fail("version-too-new", format("the save is version %s, newer than '%s' (version %s) reads", tostring(stored), owner, tostring(version)), segments)
+        end
+        local migrate = cls and rawget(cls, "migrate")
+        if stored < version and migrate then
+            local ok, result = pcall(migrate, plain, stored)
+            if not ok then
+                local message = core.isError(result) and result.message or tostring(result)
+                fail("migrate-failed", format("%s.migrate failed on a version %s save: %s", owner, tostring(stored), message), segments)
+            end
+            plain = result
+        end
+    end
+    local obj = cls ~= nil and setmetatable({}, cls) or {}
+    local known = {["$version"] = true}
+    local n = # segments + 1
+    for _, f in ipairs(s.fields) do
+        local name = f.name
+        known[name] = true
+        segments[n] = name
+        local v = rawget(plain, name)
+        if f.transient then
+            obj[name] = deepCopy(f.default)
+        elseif v == nil or rawequal(v, nullValue) and f.t.k ~= "any" then
+            obj[name] = missing(f, segments, opts, owner)
+        else
+            obj[name] = convert(f.t, v, segments, opts, owner, name)
+        end
+    end
+    if opts and opts.unknownFields == "error" then
+        for key in pairs(plain) do
+            if not known[key] then
+                segments[n] = key
+                fail("schema", format("'%s' is not a field of '%s'", tostring(key), owner), segments)
+            end
+        end
+    end
+    segments[n] = nil
+    if cls ~= nil then
+        local onLoaded = obj.onLoaded
+        if type(onLoaded) == "function" then
+            onLoaded(obj)
+        end
+    end
+    return obj
+end
+
+local plainOf
+
+local toPlainWith
+
+plainOf = function(t, v, segments, visited)
+    if v == nil or t == nil then
+        return v
+    end
+    local k = t.k
+    if k == "class" or k == "any" and type(v) == "table" and registry[getmetatable(v)] then
+        return toPlainWith(v, segments, visited)
+    elseif k == "array" and type(v) == "table" then
+        local out = setmetatable({}, arrayMt)
+        local n = # segments + 1
+        for i, x in ipairs(v) do
+            segments[n] = i
+            out[i] = plainOf(t.of, x, segments, visited)
+        end
+        segments[n] = nil
+        return out
+    elseif k == "map" and type(v) == "table" then
+        local out = setmetatable({}, objectMt)
+        local n = # segments + 1
+        for key, x in pairs(v) do
+            segments[n] = key
+            out[key] = plainOf(t.of, x, segments, visited)
+        end
+        segments[n] = nil
+        return out
+    end
+    return v
+end
+
+toPlainWith = function(obj, segments, visited)
+    local cls = getmetatable(obj)
+    local s = cls and registry[cls]
+    if not s then
+        fail("not-serializable", "a value in saved data is not an instance of a @serializable class", segments)
+    end
+    if visited[obj] then
+        fail("cycle", "an instance contains itself", segments)
+    end
+    visited[obj] = true
+    local out = setmetatable({}, objectMt)
+    if s.version then
+        out["$version"] = s.version
+    end
+    local n = # segments + 1
+    for _, f in ipairs(s.fields) do
+        if not f.transient then
+            segments[n] = f.name
+            local v = obj[f.name]
+            if v == nil then
+                if not (f.optional or f.t.k == "any") then
+                    fail("unencodable", format("Field '%s' of '%s' is nil, and it is not optional", f.name, s.name or "object"), segments)
+                end
+            else
+                out[f.name] = plainOf(f.t, v, segments, visited)
+            end
+        end
+    end
+    segments[n] = nil
+    visited[obj] = nil
+    return out
+end
+
+local function register(cls, schema)
+    if schema == nil then
+        error("serializable needs the class's schema: compile the class with lunar, or pass one", 3)
+    end
+    checkSchema(schema, schema.name or "schema")
+    schema.class = cls
+    registry[cls] = schema
+    return cls
+end
+
+function serializable(a, schema)
+    local isClass = type(a) == "table" and rawget(a, "__index") == a
+    if isClass or schema ~= nil then
+        return register(a, schema)
+    end
+    local opts = a or {}
+    return function(cls, s)
+        if s ~= nil and opts.version ~= nil and s.version == nil then
+            s.version = opts.version
+        end
+        return register(cls, s)
+    end
+end
+
+function transient(owner, name, info)
+end
+
+function schemaOf()
+    error("schemaOf must be called with a type argument and compiled by lunar", 2)
+    return nil
+end
+
+function toPlain(value)
+    if type(value) == "table" and registry[getmetatable(value)] then
+        return toPlainWith(value, {}, {})
+    end
+    return value
+end
+
+function fromPlain(cls, plain, opts)
+    return fromPlainWith(cls, plain, {}, opts)
+end
+
+function validate(schema, value, opts)
+    checkSchema(schema, "schema")
+    return convert(schema, value, {}, opts, "", "")
+end
+
+local function withOpts(k, opts)
+    local t = {k = k}
+    if opts then
+        for key, v in pairs(opts) do
+            t[key] = v
+        end
+    end
+    return t
+end
+
+local builder = {}
+
+function builder.string()
+    return {k = "string"}
+end
+
+function builder.number(opts)
+    return withOpts("number", opts)
+end
+
+function builder.boolean()
+    return {k = "boolean"}
+end
+
+function builder.any()
+    return {k = "any"}
+end
+
+function builder.literal(value)
+    return {k = "literal", value = value}
+end
+
+function builder.enum(values)
+    return {k = "enum", values = values}
+end
+
+function builder.union(members)
+    return {k = "union", of = members}
+end
+
+function builder.array(of)
+    return {k = "array", of = of}
+end
+
+function builder.map(of)
+    return {k = "map", of = of}
+end
+
+function builder.optional(of)
+    return {k = of.k, optional_ = true, inner_ = of}
+end
+
+function builder.class(cls)
+    return {k = "class", class = cls}
+end
+
+function builder.object(fields)
+    local list = {}
+    local function add(name, t)
+        local f = {name = name, t = t}
+        if t.optional_ then
+            f.t = t.inner_
+            f.optional = true
+        end
+        list[# list + 1] = f
+    end
+    if fields[1] ~= nil then
+        for _, pair in ipairs(fields) do
+            add(pair[1], pair[2])
+        end
+    else
+        local names = {}
+        for name in pairs(fields) do
+            names[# names + 1] = name
+        end
+        sort(names)
+        for _, name in ipairs(names) do
+            add(name, fields[name])
+        end
+    end
+    return {k = "object", fields = list}
+end
+
+local S = builder
+
+core.hooks.toPlain = toPlain
+
+core.hooks.toPlainAt = function(value, segments)
+    return toPlainWith(value, segments, {})
+end
+
+core.hooks.fromPlain = fromPlain
+
+core.hooks.validate = validate
+
 
 return {
-    registry = registry
+    serializable = serializable,
+    transient = transient,
+    schemaOf = schemaOf,
+    toPlain = toPlain,
+    fromPlain = fromPlain,
+    validate = validate,
+    S = S
 }

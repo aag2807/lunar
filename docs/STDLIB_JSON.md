@@ -139,6 +139,35 @@ The types `json.JsonValue`, `json.JsonNull`, `json.JsonObject`,
 `json.JsonArray`, `json.JsonError`, `json.DecodeOptions` and
 `json.EncodeOptions` are exported for annotations.
 
+## Schemas
+
+`lunar/schema` checks decoded data against a schema. `S` builds one, and
+`json.decodeAs` decodes and checks in one step; a value that does not fit is
+an error with the code `schema` (or `missing-field`) and the path to it.
+
+```lunar
+import * as json from "lunar/json"
+import { S } from "lunar/schema"
+
+local EnemyDef = S.object({
+    name = S.string(),
+    hp = S.number({ min = 0, integer = true }),
+    kind = S.enum({ "brute", "imp" }),
+    drops = S.optional(S.array(S.string())),
+})
+
+local enemy = json.decodeAs(EnemyDef, '{"name": "imp", "hp": 3, "kind": "imp"}')
+print(enemy.name, enemy.hp)
+```
+
+`S.string()`, `S.number({ min, max, integer })`, `S.boolean()`, `S.any()`,
+`S.literal(v)`, `S.enum({ ... })`, `S.union({ ... })`, `S.array(t)`,
+`S.map(t)` (an object of `t` values), `S.optional(t)` (a field that may be
+absent), `S.class(C)` (an instance of a serializable class) and
+`S.object(fields)`: a record of fields, whose names are sorted, or a list of
+`{ name, schema }` pairs, whose order is kept. `validate(schema, value)`
+checks a value already decoded.
+
 ## Host implementations
 
 An engine may supply `lunar.json` itself, as native code, by listing it in

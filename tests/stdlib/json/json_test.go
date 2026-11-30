@@ -34,7 +34,7 @@ func runtimeDir(t *testing.T, target string) string {
 		src := filepath.Join(dir, "src")
 		os.MkdirAll(src, 0o755)
 		os.WriteFile(filepath.Join(src, "lunar.config.json"), []byte(`{"outDir": "../out", "target": "`+target+`"}`), 0o644)
-		os.WriteFile(filepath.Join(src, "main.lunar"), []byte("import * as json from \"lunar/json\"\nimport * as schema from \"lunar/schema\"\nprint(json.version, schema.registry)\n"), 0o644)
+		os.WriteFile(filepath.Join(src, "main.lunar"), []byte("import * as json from \"lunar/json\"\nimport * as schema from \"lunar/schema\"\nprint(json.version, schema.S)\n"), 0o644)
 		p, diags := project.Open(project.Options{Dir: src})
 		if diags.HasErrors() {
 			runtimeErr[target] = describe(diags)

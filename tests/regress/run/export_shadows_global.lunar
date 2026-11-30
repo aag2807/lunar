@@ -1,0 +1,14 @@
+-- An exported function is a field of the module's table and a local of the
+-- module, never a global: export function load is the module's own, and
+-- Lua's load is untouched.
+export function load<T>(cls: T, text: string): string
+    return text .. "!"
+end
+
+export function select(n: number): number
+    return n * 2
+end
+
+assert(load(1, "a") == "a!" and select(4) == 8)
+assert(_G.load ~= load and type(_G.load("return 1")) == "function")
+assert(_G.select("#", 1, 2) == 2)

@@ -1788,4 +1788,10 @@ func (t *GenericInterfaceType) Equals(other Type) bool {
 	o, ok := other.(*GenericInterfaceType)
 	return ok && o.Name == t.Name
 }
-func (t *GenericInterfaceType) IsAssignableTo(other Type) bool { return t.Equals(other) }
+func (t *GenericInterfaceType) IsAssignableTo(other Type) bool {
+	switch other.(type) {
+	case *AnyType, *UnknownType:
+		return true
+	}
+	return t.Equals(other)
+}

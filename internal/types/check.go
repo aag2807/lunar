@@ -320,6 +320,12 @@ type Checker struct {
 	// fn is the function being checked, for async: whether it is async,
 	// and its name for messages. Outside every function it is zero.
 	fn fnContext
+	// exportingFunction is the function an export statement declares,
+	// while it is checked.
+	exportingFunction *ast.FunctionDeclaration
+	// substituting holds the generic interface instances being substituted,
+	// so one that refers to itself ends.
+	substituting map[*InterfaceType]*InterfaceType
 	// fnExprName names the function checkFunctionExpression is about to
 	// check, when it was declared with one (function M.f()).
 	fnExprName string
@@ -1881,6 +1887,20 @@ func (c *Checker) resolveTypeExpression(expr ast.Expression) Type {
 				}
 			}
 		}
+		// One from another module, named through it: core.Box<number>.
+		if dot, ok := node.BaseType.(*ast.DotExpression); ok {
+			if tmpl, isGeneric := c.resolveTypeExpression(dot).(*GenericInterfaceType); isGeneric && tmpl.Instantiate != nil {
+				args := make([]Type, len(node.TypeArguments))
+				for i, arg := range node.TypeArguments {
+					args[i] = c.resolveTypeExpression(arg)
+				}
+				if len(args) != len(tmpl.Params) {
+					c.addError(fmt.Sprintf("Generic type '%s' expects %d type argument(s), got %d", tmpl.Name, len(tmpl.Params), len(args)), dot.Token)
+					return Any
+				}
+				return tmpl.Instantiate(args)
+			}
+		}
 		// Check if this is a generic type alias instantiation like Nullable<string>
 		if baseIdent, ok := node.BaseType.(*ast.Identifier); ok {
 			if genericAlias, exists := c.genericTypeAliases[baseIdent.Value]; exists {
@@ -3005,10 +3025,54 @@ func (c *Checker) substituteType(typ Type, substitutions map[string]Type) Type {
 		}
 		return t
 
+	case *InterfaceType:
+		return c.substituteInterface(t, substitutions)
+
 	default:
 		// For all other types (primitives, etc.), return as-is
 		return t
 	}
+}
+
+// substituteInterface is an instance of a generic interface (Box<T>) with
+// its type parameters substituted: Box<number> once T is number. Other
+// interfaces mention no type parameter and are returned as they are. A
+// copy in progress is reused, so Node<T> holding a Node<T> ends.
+func (c *Checker) substituteInterface(t *InterfaceType, substitutions map[string]Type) Type {
+	open := strings.IndexByte(t.Name, '<')
+	if open < 0 || !strings.HasSuffix(t.Name, ">") {
+		return t
+	}
+	if c.substituting == nil {
+		c.substituting = map[*InterfaceType]*InterfaceType{}
+	}
+	if done, ok := c.substituting[t]; ok {
+		return done
+	}
+	args := strings.Split(t.Name[open+1:len(t.Name)-1], ", ")
+	changed := false
+	for i, arg := range args {
+		if sub, ok := substitutions[arg]; ok {
+			args[i] = sub.String()
+			changed = true
+		}
+	}
+	if !changed {
+		return t
+	}
+	cp := *t
+	cp.Name = t.Name[:open+1] + strings.Join(args, ", ") + ">"
+	cp.Properties = make(map[string]Type, len(t.Properties))
+	cp.Methods = make(map[string]*FunctionType, len(t.Methods))
+	c.substituting[t] = &cp
+	defer delete(c.substituting, t)
+	for name, prop := range t.Properties {
+		cp.Properties[name] = c.substituteType(prop, substitutions)
+	}
+	for name, m := range t.Methods {
+		cp.Methods[name] = c.substituteFunctionType(m, substitutions)
+	}
+	return &cp
 }
 
 // checkStatement checks a statement
@@ -3458,9 +3522,11 @@ func (c *Checker) checkFunctionDeclaration(node *ast.FunctionDeclaration) {
 		_, inThisScope := c.env.store[node.Name.Value]
 		declaredGlobal := c.ambient[node.Name.Value] == existingType && !node.IsLocal
 		switch {
-		case node.IsLocal:
+		case node.IsLocal || c.exportingFunction == node:
 			// local function assert(v) is a new local, shadowing whatever the
-			// name was, as any local does.
+			// name was, as any local does. So is an exported function: it is
+			// a local of its module and a field of the module's table, never
+			// the global (export function load is the module's own load).
 			c.env.SetLocal(node.Name.Value, funcType)
 		case declaredGlobal && !isFunc:
 			// Declared as a value: any takes the function, nothing else can.
@@ -5460,6 +5526,21 @@ func inferTypeArgs(param, arg Type, names []string, args []Type, inferred []bool
 	case *ArrayType:
 		if a, ok := arg.(*ArrayType); ok {
 			inferTypeArgs(p.ElementType, a.ElementType, names, args, inferred)
+		}
+	case *InterfaceType:
+		// Box<T> against Box<number>, or any shape against one: each member
+		// T appears in, matched with the argument's member of that name.
+		if a, ok := arg.(*InterfaceType); ok {
+			for name, pt := range p.Properties {
+				if at, ok := a.Properties[name]; ok {
+					inferTypeArgs(pt, at, names, args, inferred)
+				}
+			}
+			for name, pm := range p.Methods {
+				if am, ok := a.Methods[name]; ok {
+					inferTypeArgs(pm, am, names, args, inferred)
+				}
+			}
 		}
 	case *TableType:
 		switch a := arg.(type) {
@@ -8020,7 +8101,13 @@ func (c *Checker) checkNamespaceDeclaration(node *ast.NamespaceDeclaration) {
 
 // checkExportStatement checks an export statement
 func (c *Checker) checkExportStatement(node *ast.ExportStatement) {
-	// Type check the underlying statement
+	// Type check the underlying statement; an exported function is the
+	// module's own, whatever globals share its name.
+	if fn, ok := node.Statement.(*ast.FunctionDeclaration); ok {
+		prev := c.exportingFunction
+		c.exportingFunction = fn
+		defer func() { c.exportingFunction = prev }()
+	}
 	c.checkStatement(node.Statement)
 
 	// Track what's being exported

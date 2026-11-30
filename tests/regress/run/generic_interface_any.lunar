@@ -1,0 +1,17 @@
+-- A generic interface's value, its parameter still a type parameter, fits
+-- where any value does.
+interface Box<T>
+    readonly k: string
+    readonly v?: T
+end
+
+local function take(x: any): any
+    return x
+end
+
+local function unwrap<T>(b: Box<T>): T
+    return take(b).v
+end
+
+local b: Box<number> = { k = "n", v = 3 }
+assert(unwrap(b) == 3)

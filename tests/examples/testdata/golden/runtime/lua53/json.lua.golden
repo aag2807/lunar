@@ -1,4 +1,4 @@
-local decode, tryDecode, events, encode, tryEncode, array, object, isNull, isArray, isObject, isString, isNumber, isBoolean
+local decode, tryDecode, events, encode, tryEncode, load, tryLoad, decodeAs, array, object, isNull, isArray, isObject, isString, isNumber, isBoolean
 
 local core = require("lunar._core")
 
@@ -648,9 +648,13 @@ local function encodeValue(root, opts)
         elseif mt == objectMt then
             asArray = false
         elseif mt ~= nil then
-            local toPlain = core.hooks.toPlain
-            if core.registry[mt] and toPlain then
-                encode(toPlain(t), depth)
+            local toPlainAt = core.hooks.toPlainAt
+            if core.registry[mt] and toPlainAt then
+                local at = {}
+                for i = 1, depth do
+                    at[i] = segments[i]
+                end
+                encode(toPlainAt(t, at), depth)
                 return
             end
             local tojson = rawget(mt, "__tojson")
@@ -835,6 +839,38 @@ function tryEncode(value, opts)
     return tryCall(encodeValue, value, opts)
 end
 
+local function schemaHook(name)
+    local fn = core.hooks[name]
+    if not fn then
+        core.raise(core.newError("not-serializable", "json." .. name .. " needs lunar/schema: import serializable or S from it"))
+    end
+    return fn
+end
+
+local function loadText(cls, text, opts)
+    return schemaHook("fromPlain")(cls, decodeText(text, opts), opts)
+end
+
+function load(cls, text, opts)
+    return loadText(cls, text, opts)
+end
+
+function tryLoad(cls, text, opts)
+    local ok, result = pcall(loadText, cls, text, opts)
+    if ok then
+        return result, nil
+    end
+    if core.isError(result) then
+        return nil, result
+    end
+    error(result, 0)
+    return nil, nil
+end
+
+function decodeAs(schema, text, opts)
+    return schemaHook("validate")(schema, decodeText(text, opts), opts)
+end
+
 function array(t)
     return setmetatable(t, arrayMt)
 end
@@ -910,6 +946,9 @@ return {
     events = events,
     encode = encode,
     tryEncode = tryEncode,
+    load = load,
+    tryLoad = tryLoad,
+    decodeAs = decodeAs,
     array = array,
     object = object,
     isNull = isNull,

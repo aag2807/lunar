@@ -4,7 +4,7 @@
 
 Every Lua 5.3/5.4 program is a Lunar program, with two exceptions kept on
 purpose ([below](#plain-lua-that-lunar-reads-differently)). Latest release:
-[**2.1.3**](https://github.com/aag2807/lunar/releases/tag/v2.1.3), with
+[**2.2.0**](https://github.com/aag2807/lunar/releases/tag/v2.2.0), with
 binaries for Linux, macOS and Windows. What works and what does not, with the
 test behind each claim: [`docs/STATUS.md`](docs/STATUS.md).
 
@@ -92,12 +92,14 @@ unsupported.
 - `lunar/json`, the first module Lunar ships as code: strict JSON (all of
   JSONTestSuite), `null`, `[]`/`{}` and integers kept apart, sorted output,
   errors with line and column or path ([docs/STDLIB_JSON.md](docs/STDLIB_JSON.md)).
-  Imported as `lunar/json`, it is written with the build only when used
+  Imported as `lunar/json`, it is written with the build only when used; an
+  engine may supply its own, native one instead (`hostModules`)
 - Typed save data: a `@serializable` class saves with `json.encode` and
   loads with `json.load(Class, text)`; the compiler writes its schema, so
   loading checks every field and fills in defaults, with versions and
   `migrate`, `@transient` fields and `onLoaded`; `schemaOf<T>()` checks data
-  against an interface ([docs/STDLIB_JSON.md](docs/STDLIB_JSON.md#typed-save-data))
+  against an interface, and `lunar/schema`'s `S` builds a schema by hand for
+  `json.decodeAs` ([docs/STDLIB_JSON.md](docs/STDLIB_JSON.md#typed-save-data))
 - Data files that end in `return { ... }`, loaded with no libraries opened
   (`examples/data/`, checked by `tests/host`)
 - Optional fields (`speed: number?` or `speed?: number`) may be left out of a
@@ -122,8 +124,11 @@ unsupported.
 Function overloading is for `declare function` only. Targets other than Lua
 5.3 and 5.4 (LuaJIT, 5.1, 5.2) are not supported. Code nested more than 200
 levels deep is refused, as Lua itself refuses to load it. Destructuring a
-table's fields and nested template strings are not supported yet; the full
-list is in [`docs/STATUS.md`](docs/STATUS.md).
+table's fields and nested template strings are not supported yet.
+`lunar/json` is strict where lunajson is not, and decodes 1.5-1.8x slower
+than it; float-heavy text such as canada.json encodes about 2x slower
+([bench/json/RESULTS.md](bench/json/RESULTS.md)). The full list is in
+[`docs/STATUS.md`](docs/STATUS.md).
 
 ### Plain Lua that Lunar reads differently
 
@@ -142,13 +147,13 @@ Lua compiles unchanged, with two known exceptions, both kept on purpose:
 ## Install
 
 Download the archive for your system from the
-[2.1.3 release](https://github.com/aag2807/lunar/releases/tag/v2.1.3)
+[2.2.0 release](https://github.com/aag2807/lunar/releases/tag/v2.2.0)
 (Linux, macOS and Windows, each for x86-64 and ARM64), unpack it, and put
 `lunar` (`lunar.exe` on Windows) on your `PATH`. `SHA256SUMS` lists the
 archives' checksums.
 
 ```sh
-lunar --version   # lunar 2.1.3, then the revision it was built from
+lunar --version   # lunar 2.2.0, then the revision it was built from
 ```
 
 The binary is self-contained: the standard library declarations are built in.
@@ -259,7 +264,7 @@ document and workspace symbols.
 | Editor | | |
 |---|---|---|
 | Neovim 0.11+ | [`editors/nvim`](editors/nvim) | `vim.lsp`, tree-sitter highlighting, folding and indentation; CI tests it headless on 0.12 |
-| VS Code | [`editors/vscode`](editors/vscode) | the language server and TextMate highlighting; runs in WSL. Install `lunar-2.1.3.vsix` from the release (not on the Marketplace yet) |
+| VS Code | [`editors/vscode`](editors/vscode) | the language server and TextMate highlighting; runs in WSL. Install `lunar-2.2.0.vsix` from the release (not on the Marketplace yet) |
 | Zed | [`editors/zed`](editors/zed) | the language server and tree-sitter highlighting, as a dev extension; it builds in CI but has not been tried inside Zed yet |
 
 The tree-sitter grammar is [`editors/tree-sitter-lunar`](editors/tree-sitter-lunar).
@@ -269,7 +274,13 @@ The tree-sitter grammar is [`editors/tree-sitter-lunar`](editors/tree-sitter-lun
 - [`docs/LANGUAGE.md`](docs/LANGUAGE.md): the language, with examples the tests compile
 - [`docs/ENGINE_INTEGRATION.md`](docs/ENGINE_INTEGRATION.md): running Lunar from a
   game engine or build tool: configuration, `lunar build`, JSON output, exit
-  codes, `require` names, data files, declaring the engine's API
+  codes, `require` names, data files, declaring the engine's API, built-in
+  modules and saving games
+- [`docs/STDLIB_JSON.md`](docs/STDLIB_JSON.md): `lunar/json` and
+  `lunar/schema`: decoding, encoding, errors, typed save data, schemas, and
+  what a native replacement must do
+- [`bench/json/RESULTS.md`](bench/json/RESULTS.md): `lunar/json`'s speed
+  against lunajson and rxi/json.lua
 - [`docs/STATUS.md`](docs/STATUS.md): what works (with the test that proves
   it) and what does not yet
 - [`CHANGELOG.md`](CHANGELOG.md)
@@ -282,10 +293,16 @@ LUNAR_REQUIRE_LUA=1 go test ./...               # fail (not skip) when Lua is mi
 go test ./tests/examples -run TestGoldenOutput -update   # accept new codegen output
 editors/tree-sitter-lunar/check.sh              # the grammar: needs the tree-sitter CLI
 editors/nvim/test/run.sh                        # headless Neovim smoke test
+git submodule update --init                     # the JSON test corpora, under external/
+LUNAR_REQUIRE_CORPORA=1 go test ./tests/stdlib/...   # fail (not skip) when they are missing
+bench/json/run.sh                               # lunar/json against lunajson and rxi/json.lua
 ```
 
 The runtime tests need `lua5.3` and `lua5.4`; the no-libraries host test needs
 their development files (`liblua5.3-dev`, `liblua5.4-dev`) and a C compiler.
+The JSON tests use JSONTestSuite and simdjson-data, pinned as submodules, and
+skip when they are not checked out; the benchmarks also download lunajson and
+rxi/json.lua at pinned commits.
 
 ## License
 

@@ -54,4 +54,5 @@ Profiled with a debug-hook sampler and timings of the parts.
   were written (`0.1`, not `0.10000000000000001`); for these coordinates that
   is two formats and a parse each. lunajson writes every float with one
   `%.17g`. Writing `%.17g` always would meet the target and make every float
-  noisy; that is a decision for the owner, not a silent change.
+  noisy; the owner chose short floats (30 November 2026), as game data is
+  rarely float-heavy.

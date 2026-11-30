@@ -97,7 +97,7 @@ func stdlibCopy(name string) string {
 	if _, err := os.Stat(path); err == nil {
 		return path
 	}
-	if data, err := stdlib.Files.ReadFile(name); err == nil {
+	if data, err := stdlib.ReadFile(name); err == nil {
 		os.MkdirAll(filepath.Dir(path), 0o755)
 		os.WriteFile(path, data, 0o644)
 	}
@@ -114,7 +114,7 @@ func (s *Server) file(path string) *source.File {
 	if t, ok := s.docs[path]; ok {
 		text = t
 	} else if strings.HasPrefix(path, "<stdlib>/") {
-		data, _ := stdlib.Files.ReadFile(strings.TrimPrefix(path, "<stdlib>/"))
+		data, _ := stdlib.ReadFile(strings.TrimPrefix(path, "<stdlib>/"))
 		text = string(data)
 	} else if data, err := os.ReadFile(path); err == nil {
 		text = string(data)

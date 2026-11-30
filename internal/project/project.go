@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"lunar/stdlib"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,6 +42,9 @@ type Config struct {
 	// DataFiles are globs, relative to RootDir, of scripts the engine loads
 	// with no libraries opened; they may not use any global.
 	DataFiles []string `json:"dataFiles,omitempty"`
+	// HostModules are runtime modules (lunar/json) the engine supplies
+	// itself: they are checked against Lunar's source but not written.
+	HostModules []string `json:"hostModules,omitempty"`
 }
 
 // LoadConfig reads a config file. Unknown keys are errors, so a misspelt
@@ -121,6 +125,8 @@ type Options struct {
 	// OutDir): lunar build compiles a project, not whatever folder it is
 	// run in.
 	RequireConfig bool
+	// HostModules adds to the config's hostModules.
+	HostModules []string
 }
 
 // Project is what Open found: where everything is and how to compile it.
@@ -135,6 +141,9 @@ type Project struct {
 	DeclFiles []string // absolute *.d.lunar paths
 	Sources   []string // absolute *.lunar paths to emit
 	LuaFiles  []string // absolute *.lua paths to copy through
+	// HostModules are the runtime modules the engine supplies: checked,
+	// not written.
+	HostModules map[string]bool
 
 	overlay map[string]string
 	// configPath is the config file, when there is one; wholeFolder says
@@ -244,6 +253,13 @@ func Open(opts Options) (*Project, diag.List) {
 	if !supportedTargets[p.Target] {
 		return nil, configError("unsupported target '%s' (supported: lua53, lua54)", p.Target)
 	}
+	if diags := checkHostModules(append(append([]string{}, cfg.HostModules...), opts.HostModules...)); diags != nil {
+		return nil, diags
+	}
+	p.HostModules = map[string]bool{}
+	for _, name := range append(append([]string{}, cfg.HostModules...), opts.HostModules...) {
+		p.HostModules[name] = true
+	}
 
 	if info, err := os.Stat(p.Root); err != nil || !info.IsDir() {
 		return nil, configError("rootDir '%s' is not a folder", p.Root)
@@ -307,6 +323,9 @@ func Open(opts Options) (*Project, diag.List) {
 			}
 			p.Sources = append(p.Sources, abs)
 		}
+		if diags := p.reservedFolder(p.Sources); diags != nil {
+			return nil, diags
+		}
 		return p, nil
 	}
 
@@ -323,6 +342,9 @@ func Open(opts Options) (*Project, diag.List) {
 		if p.LuaFiles, err = p.scan(p.Root, ".lua"); err != nil {
 			return nil, ioError(err)
 		}
+	}
+	if diags := p.reservedFolder(p.Sources, p.LuaFiles, p.DeclFiles); diags != nil {
+		return nil, diags
 	}
 	return p, nil
 }
@@ -386,17 +408,26 @@ func (p *Project) scan(path, suffix string) ([]string, error) {
 	return out, err
 }
 
-// read returns a file's text, preferring an unsaved buffer.
+// read returns a file's text, preferring an unsaved buffer; a runtime
+// module's comes from the binary.
 func (p *Project) read(path string) (string, error) {
 	if text, ok := p.overlay[path]; ok {
 		return text, nil
+	}
+	if isRuntime(path) {
+		return readRuntime(path)
 	}
 	data, err := os.ReadFile(path)
 	return string(data), err
 }
 
-// rel is path relative to the root, with forward slashes.
+// rel is path relative to the root, with forward slashes; a runtime
+// module's is its name (lunar/json.lunar), so it is written to lunar/json.lua
+// and required as lunar.json.
 func (p *Project) rel(path string) string {
+	if isRuntime(path) {
+		return strings.TrimPrefix(path, stdlib.Prefix)
+	}
 	r, err := filepath.Rel(p.Root, path)
 	if err != nil {
 		return filepath.ToSlash(path)

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"lunar/stdlib"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -87,6 +88,8 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	flags.SetOutput(io.Discard)
 	var decls stringList
 	flags.Var(&decls, "decl", "")
+	var hostModules stringList
+	flags.Var(&hostModules, "host-module", "")
 	target := flags.String("target", "", "")
 	sourceMap := flags.Bool("source-map", false, "")
 	watch := flags.Bool("watch", false, "")
@@ -136,7 +139,12 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	if *target != "" && *target != "lua53" && *target != "lua54" {
 		return rep.usage(fmt.Sprintf("unsupported target '%s' (supported: lua53, lua54)", *target))
 	}
-	opts := project.Options{Decls: decls, Target: *target}
+	for _, name := range hostModules {
+		if !stdlib.IsModule(name) {
+			return rep.usage(fmt.Sprintf("--host-module: '%s' is not one of Lunar's built-in modules (%s)", name, strings.Join(stdlib.Modules, ", ")))
+		}
+	}
+	opts := project.Options{Decls: decls, Target: *target, HostModules: hostModules}
 	if flagSet(flags, "source-map") {
 		opts.SourceMap = sourceMap
 	}
@@ -250,11 +258,17 @@ func (r *reporter) compileFile(opts project.Options, input, output string) int {
 		return r.failure("config", diags[0].Message)
 	}
 	prog, diags := p.Check()
+	var besides []string // runtime modules written beside the output
 	if !diags.HasErrors() {
 		outs, emitDiags := prog.Emit()
 		diags = append(diags, emitDiags...)
 		if !diags.HasErrors() {
-			if err := writeSingle(outs, output); err != nil {
+			own, runtime := splitRuntime(outs)
+			if err := writeSingle(own, output); err != nil {
+				return r.failure("io", err.Error())
+			}
+			var err error
+			if besides, err = writeRuntimeBeside(runtime, output); err != nil {
 				return r.failure("io", err.Error())
 			}
 		}
@@ -278,12 +292,59 @@ func (r *reporter) compileFile(opts project.Options, input, output string) int {
 		if info, err := os.Stat(output); err == nil && !info.Mode().IsRegular() || isStdout(output) {
 			msg = r.stderr
 		}
-		fmt.Fprintf(msg, "Successfully compiled %s -> %s\n", input, output)
+		if len(besides) > 0 {
+			fmt.Fprintf(msg, "Successfully compiled %s -> %s (and beside it %s)\n", input, output, strings.Join(besides, ", "))
+		} else {
+			fmt.Fprintf(msg, "Successfully compiled %s -> %s\n", input, output)
+		}
 		if p.SourceMap && msg == r.stdout {
 			fmt.Fprintf(r.stdout, "Source map: %s.map\n", output)
 		}
 	}
 	return exitOK
+}
+
+// splitRuntime separates the runtime modules' outputs (lunar/json.lua) from
+// the script's own.
+func splitRuntime(outs []project.Output) (own, runtime []project.Output) {
+	for _, o := range outs {
+		if strings.HasPrefix(o.Source, stdlib.Prefix) {
+			runtime = append(runtime, o)
+		} else {
+			own = append(own, o)
+		}
+	}
+	return own, runtime
+}
+
+// writeRuntimeBeside writes the runtime modules a one-file build imports
+// beside its output, where require finds them (out/lunar/json.lua next to
+// out/game.lua), and lists them. Nothing is written beside a device or
+// standard output.
+func writeRuntimeBeside(outs []project.Output, output string) ([]string, error) {
+	if info, err := os.Stat(output); err != nil || !info.Mode().IsRegular() || isStdout(output) {
+		return nil, nil
+	}
+	var written []string
+	for _, o := range outs {
+		if !strings.HasSuffix(o.Rel, ".lua") {
+			continue
+		}
+		target := filepath.Join(filepath.Dir(output), filepath.FromSlash(o.Rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return nil, fmt.Errorf("creating %s: %w", filepath.Dir(target), err)
+		}
+		tmp := target + ".lunar-tmp"
+		if err := os.WriteFile(tmp, o.Content, 0o644); err != nil {
+			return nil, fmt.Errorf("writing %s: %w", target, err)
+		}
+		if err := os.Rename(tmp, target); err != nil {
+			os.Remove(tmp)
+			return nil, fmt.Errorf("writing %s: %w", target, err)
+		}
+		written = append(written, o.Rel)
+	}
+	return written, nil
 }
 
 // writeSingle writes a one-file build's Lua (and map) to output, staging it
@@ -583,6 +644,8 @@ Usage:
 Options:
   --target <version>    Target Lua version: lua53 (default) or lua54
   --decl <path>         Also load declarations from this file or folder (repeatable)
+  --host-module <name>  A built-in module the engine supplies, such as lunar/json:
+                        checked but not written (repeatable)
   --source-map          Also write <output>.map
   --json                Report as JSON lines on stdout (see below)
   --watch               Recompile when a file changes
@@ -601,7 +664,8 @@ Single file:
 
 lunar.config.json (paths relative to it):
   {"rootDir": "scripts", "outDir": "../build/scripts", "target": "lua54",
-   "declarations": ["../engine/api"], "copyLua": true, "sourceMap": false}
+   "declarations": ["../engine/api"], "copyLua": true, "sourceMap": false,
+   "hostModules": []}
 
 Declarations are the bundled Lua standard library, every *.d.lunar under
 rootDir, and the "declarations" and --decl paths. Imports starting with ./

@@ -1,0 +1,8 @@
+local core = require("lunar._core")
+
+local registry = core.registry
+
+
+return {
+    registry = registry
+}

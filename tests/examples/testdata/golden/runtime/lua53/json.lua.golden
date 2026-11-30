@@ -1,0 +1,11 @@
+local core = require("lunar._core")
+
+local version = "@LUNAR_VERSION@"
+
+local null = core.null
+
+
+return {
+    version = version,
+    null = null
+}

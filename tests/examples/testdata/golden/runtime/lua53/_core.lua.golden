@@ -1,0 +1,46 @@
+local newError, raise, isError
+
+local setmetatable, getmetatable, error, rawequal = setmetatable, getmetatable, error, rawequal
+
+local nullMt = {__name = "lunar.null", __tostring = function()
+    return "null"
+end, __newindex = function()
+    error("null cannot be changed", 2)
+end}
+
+local nullValue = setmetatable({}, nullMt)
+
+local null = nullValue
+
+local arrayMt = {__name = "lunar.array"}
+
+local objectMt = {__name = "lunar.object"}
+
+local errorMt = {__name = "lunar.error", __tostring = function(e)
+    return e.message
+end}
+
+function newError(code, message)
+    return setmetatable({code = code, message = message}, errorMt)
+end
+
+function raise(err)
+    error(err, 0)
+end
+
+function isError(e)
+    return type(e) == "table" and rawequal(getmetatable(e), errorMt)
+end
+
+local registry = setmetatable({}, {__mode = "k"})
+
+
+return {
+    null = null,
+    arrayMt = arrayMt,
+    objectMt = objectMt,
+    newError = newError,
+    raise = raise,
+    isError = isError,
+    registry = registry
+}

@@ -1,0 +1,79 @@
+-- lunar/_core: what lunar/json and lunar/schema share, so they agree on
+-- identity: the null sentinel, the container markers, errors, and the
+-- registry of @serializable classes. Scripts do not import it; it is
+-- emitted with the modules that need it, and require caches it, so there is
+-- one of each for the whole Lua state.
+
+local setmetatable, getmetatable, error, rawequal = setmetatable, getmetatable, error, rawequal
+
+-- The value a JSON (or YAML) null decodes to, and encodes from.
+export interface JsonNull
+    readonly __lunar_null: boolean
+end
+
+export type JsonValue = boolean | number | string | JsonNull | JsonObject | JsonArray
+
+export interface JsonObject
+    [key: string]: JsonValue
+end
+
+export interface JsonArray
+    [index: number]: JsonValue
+end
+
+local nullMt: any = {
+    __name = "lunar.null",
+    __tostring = function(): string
+        return "null"
+    end,
+    __newindex = function(): void
+        error("null cannot be changed", 2)
+    end,
+}
+local nullValue: any = setmetatable({}, nullMt)
+
+-- json.null: one object for the whole Lua state.
+export const null: JsonNull = nullValue
+
+-- The markers that keep [] and {} apart: a table with arrayMt encodes as an
+-- array, one with objectMt as an object, empty or not.
+export const arrayMt: table<string, any> = { __name = "lunar.array" }
+export const objectMt: table<string, any> = { __name = "lunar.object" }
+
+-- An error is a table with a code and a message, and where it happened:
+-- offset, line and column for text, path for values. tostring gives the
+-- message.
+export interface LunarError
+    code: string
+    message: string
+    offset?: number
+    line?: number
+    column?: number
+    path?: string
+end
+
+local errorMt: any = {
+    __name = "lunar.error",
+    __tostring = function(e: any): string
+        return e.message
+    end,
+}
+
+-- newError makes an error without raising it.
+export function newError(code: string, message: string): LunarError
+    return setmetatable({ code = code, message = message }, errorMt)
+end
+
+-- raise raises err as is, with no position added to its message.
+export function raise(err: LunarError): void
+    error(err, 0)
+end
+
+-- isError says whether e is an error made by newError.
+export function isError(e: any): boolean
+    return type(e) == "table" and rawequal(getmetatable(e), errorMt)
+end
+
+-- The schemas of the @serializable classes, by class. Weak keys: a class
+-- nothing else holds is collected with its schema.
+export const registry: table<any, any> = setmetatable({}, { __mode = "k" })

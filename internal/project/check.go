@@ -132,6 +132,11 @@ func (p *Project) CheckReusing(prev *Program) (*Program, diag.List) {
 			m.Emit = m.Emit || emit
 			return m
 		}
+		// A runtime module is written wherever it is imported, unless the
+		// engine supplies it.
+		if isRuntime(path) {
+			emit = !p.HostModules[strings.TrimSuffix(p.rel(path), ".lunar")]
+		}
 		m := &Module{Path: path, Rel: p.rel(path), Emit: emit}
 		byPath[path] = m
 		order = append(order, m)
@@ -317,6 +322,9 @@ func (p *Project) newChecker() *types.Checker {
 // the importing file; anything else is relative to the root. Either way the
 // module has to be a .lunar file inside the root.
 func (p *Project) resolve(from, spec string) (string, error) {
+	if target, ok, err := resolveRuntime(from, spec); ok {
+		return target, err
+	}
 	base := p.Root
 	if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
 		base = filepath.Dir(from)

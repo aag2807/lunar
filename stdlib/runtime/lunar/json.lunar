@@ -1,0 +1,7 @@
+-- lunar/json: JSON text to Lua values and back. (Being written.)
+import * as core from "./_core"
+
+-- The Lunar version that emitted this module.
+export const version: string = "@LUNAR_VERSION@"
+
+export const null = core.null

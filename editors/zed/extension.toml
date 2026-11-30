@@ -15,5 +15,5 @@ languages = ["Lunar"]
 # repository = "file:///path/to/your/checkout" instead.
 [grammars.lunar]
 repository = "https://github.com/aag2807/lunar"
-rev = "24acbf0655cdb4d15fd03d8b3c4ae350c3422e55"
+rev = "ce083d3a56dfefb51f8c3d03b451dcc51fbae10b"
 path = "editors/tree-sitter-lunar"

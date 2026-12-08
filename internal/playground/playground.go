@@ -125,7 +125,9 @@ func (s *Session) Compile(src string, opts Options) Result {
 	res.Target = target
 
 	if msg := checkModules(opts.Modules); msg != "" {
-		return InternalError("usage", msg)
+		bad := InternalError("usage", msg)
+		bad.Target = target
+		return bad
 	}
 	texts := map[string]string{}
 	for rel, text := range opts.Modules {
@@ -346,7 +348,12 @@ func modulePath(rel string) string {
 // module may not leave the root, be a declaration file, or take the place
 // of the script or the host's declarations.
 func checkModules(modules map[string]string) string {
+	names := make([]string, 0, len(modules))
 	for rel := range modules {
+		names = append(names, rel)
+	}
+	sort.Strings(names)
+	for _, rel := range names {
 		path := modulePath(rel)
 		inside, err := filepath.Rel(filepath.Clean(Root), path)
 		switch {
@@ -354,7 +361,7 @@ func checkModules(modules map[string]string) string {
 			return "module '" + rel + "' is outside the playground root"
 		case strings.HasSuffix(path, ".d.lunar"):
 			return "module '" + rel + "' is a declaration file; pass declarations instead"
-		case path == mainPath || path == filepath.Clean(Root+"/host.lunar") || path == hostPath:
+		case path == mainPath || path == hostPath:
 			return "module '" + rel + "' would replace the script or the host declarations"
 		}
 	}

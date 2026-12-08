@@ -465,6 +465,10 @@ func (p *Parser) parseTemplateLiteral() ast.Expression {
 	raw := token.Literal
 	var currentPart strings.Builder
 	i := 0
+	// Where each ${...} starts in the file: the literal has its escapes
+	// decoded, so its byte positions are not the source's.
+	starts := templateExpressionStarts(p.l.Input(), token)
+	nth := 0
 
 	for i < len(raw) {
 		// Look for ${ pattern
@@ -506,23 +510,12 @@ func (p *Parser) parseTemplateLiteral() ast.Expression {
 			exprLexer := lexer.NewFragment(token.File, exprStr)
 			exprParser := New(exprLexer)
 			expr := exprParser.parseExpression(LOWEST)
-			line, col := token.Line, token.Column+1 // just past the backtick
-			// Lines end as the lexer ends them: "\n", "\r\n" or a lone "\r".
-			before := raw[:exprStart]
-			for k := 0; k < len(before); k++ {
-				switch before[k] {
-				case '\r':
-					if k+1 < len(before) && before[k+1] == '\n' {
-						k++
-					}
-					line, col = line+1, 1
-				case '\n':
-					line, col = line+1, 1
-				default:
-					col++
-				}
+			at := Position{Offset: token.Offset + 1 + exprStart, Line: token.Line, Column: token.Column + 1 + exprStart}
+			if nth < len(starts) {
+				at = starts[nth]
 			}
-			placeTokens(reflect.ValueOf(expr), token.Offset+1+exprStart, line, col)
+			nth++
+			placeTokens(reflect.ValueOf(expr), at.Offset, at.Line, at.Column)
 
 			if len(exprParser.Errors()) > 0 {
 				for _, err := range exprParser.Errors() {
@@ -545,6 +538,74 @@ func (p *Parser) parseTemplateLiteral() ast.Expression {
 	template.Parts = append(template.Parts, currentPart.String())
 
 	return template
+}
+
+// Position is a place in a file: byte offset, line and byte column from 1.
+type Position struct{ Offset, Line, Column int }
+
+// templateExpressionStarts walks a template literal's source, as the lexer
+// read it, and returns where the first character of each ${...} is. Lines
+// end as the lexer ends them: "\n", "\r\n" or a lone "\r".
+func templateExpressionStarts(src string, tok lexer.Token) []Position {
+	i := tok.Offset + 1 // just past the backtick
+	if tok.Offset < 0 || i > len(src) || src[tok.Offset] != '`' {
+		return nil
+	}
+	line, col := tok.Line, tok.Column+1
+	next := func() {
+		switch src[i] {
+		case '\r':
+			if i+1 < len(src) && src[i+1] == '\n' {
+				i++
+			}
+			line, col = line+1, 1
+		case '\n':
+			line, col = line+1, 1
+		default:
+			col++
+		}
+		i++
+	}
+	var out []Position
+	for i < len(src) && src[i] != '`' {
+		switch {
+		case src[i] == '\\':
+			next()
+			if i < len(src) {
+				next()
+			}
+		case src[i] == '$' && i+1 < len(src) && src[i+1] == '{':
+			next()
+			next()
+			out = append(out, Position{Offset: i, Line: line, Column: col})
+			for depth := 1; i < len(src) && depth > 0; {
+				switch c := src[i]; c {
+				case '"', '\'':
+					next()
+					for i < len(src) && src[i] != c && src[i] != '\n' {
+						if src[i] == '\\' {
+							next()
+						}
+						if i < len(src) {
+							next()
+						}
+					}
+					if i < len(src) {
+						next()
+					}
+					continue
+				case '{':
+					depth++
+				case '}':
+					depth--
+				}
+				next()
+			}
+		default:
+			next()
+		}
+	}
+	return out
 }
 
 // placeTokens moves every token in a node parsed from part of a line (a

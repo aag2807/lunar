@@ -232,3 +232,50 @@ func TestTemplatePositionAfterLoneCR(t *testing.T) {
 		t.Errorf("at %d:%d, want 3:5", d.Line, d.Column)
 	}
 }
+
+func TestTemplatePositionsAfterEscapes(t *testing.T) {
+	cases := []struct {
+		src       string
+		line, col int
+	}{
+		{"local s = `a\\rb ${m}`\n", 1, 19},
+		{"local s = `a\\nb ${m}`\n", 1, 19},
+		{"local s = `\\t${m}`\n", 1, 16},
+		{"local s = `a\r\nb ${m}`\r\n", 2, 5},
+		{"local s = `\\` ${m}`\n", 1, 17},
+	}
+	for _, c := range cases {
+		var s Session
+		res := s.Compile(c.src, Options{})
+		if len(res.Diagnostics) == 0 {
+			t.Errorf("%q: no diagnostics", c.src)
+			continue
+		}
+		if d := res.Diagnostics[0]; d.Line != c.line || d.Column != c.col {
+			t.Errorf("%q: at %d:%d, want %d:%d (%s)", c.src, d.Line, d.Column, c.line, c.col, d.Message)
+		}
+	}
+}
+
+func TestEscapesInsideATemplateExpression(t *testing.T) {
+	var s Session
+	res := s.Compile("local s = `${\"a\\nb\"}!`\nprint(s)\n", Options{})
+	if !res.OK {
+		t.Fatalf("rejected: %+v", res.Diagnostics)
+	}
+	if !strings.Contains(res.Lua, `"a\nb"`) {
+		t.Errorf("escape lost:\n%s", res.Lua)
+	}
+}
+
+func TestModuleNamedHostAndUsageTarget(t *testing.T) {
+	var s Session
+	res := s.Compile("import { x } from \"host\"\nprint(x)\n", Options{Target: "lua54", Modules: map[string]string{"host": "export const x = 1\n"}})
+	if !res.OK {
+		t.Errorf("module 'host' refused: %+v", res.Diagnostics)
+	}
+	bad := s.Compile("print(1)\n", Options{Target: "lua54", Modules: map[string]string{"main": "x"}})
+	if bad.Target != "lua54" {
+		t.Errorf("usage error target %q", bad.Target)
+	}
+}

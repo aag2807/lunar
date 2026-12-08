@@ -24,3 +24,21 @@ func TestRenameInsideATemplate(t *testing.T) {
 		t.Errorf("edits %+v", edits)
 	}
 }
+
+// Escapes before ${...} take two characters in the file and one in the
+// string: the rename lands on the name, not beside it.
+func TestRenameInsideATemplateAfterEscapes(t *testing.T) {
+	for _, esc := range []string{`\t`, `\r`, `\n`, "\\`"} {
+		c := newClient(t)
+		c.open("main.lunar")
+		text := "local name = \"ada\"\nprint(`" + esc + "${name}`)\n"
+		c.change("main.lunar", text)
+		c.diagnosticsFor("main.lunar")
+		edit := decode[WorkspaceEdit](t, c.request("textDocument/rename", map[string]any{
+			"textDocument": map[string]any{"uri": c.uri("main.lunar")}, "position": at(t, text, "name", 1, 0), "newName": "who"}))
+		edits := edit.Changes[c.uri("main.lunar")]
+		if len(edits) != 2 || edits[1].Range.Start.Line != 1 || edits[1].Range.Start.Character != 11 || edits[1].Range.End.Character != 15 {
+			t.Errorf("%s: edits %+v", esc, edits)
+		}
+	}
+}

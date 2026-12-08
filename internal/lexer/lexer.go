@@ -614,12 +614,63 @@ func (l *Lexer) readTemplateString() string {
 			l.readChar()
 			break
 		}
-		// Preserve ${} expressions as-is (parser will handle them)
+		if l.ch == '$' && l.peekChar() == '{' {
+			result = l.readTemplateExpression(result)
+			continue
+		}
 		result = append(result, l.ch)
 	}
 
 	return string(result)
 }
+
+// readTemplateExpression copies a template's ${...} as written, from its
+// '$' to the matching '}': its escapes belong to the strings inside it, which
+// the expression's own lexer decodes. It stops on the '}', or at end of input.
+func (l *Lexer) readTemplateExpression(out []byte) []byte {
+	out = append(out, '$')
+	l.readChar()
+	out = append(out, '{')
+	depth := 1
+	for depth > 0 {
+		l.readChar()
+		if l.eof() {
+			return out
+		}
+		switch c := l.ch; c {
+		case '"', '\'':
+			out = append(out, c)
+			for {
+				l.readChar()
+				if l.eof() {
+					return out
+				}
+				out = append(out, l.ch)
+				if l.ch == '\\' {
+					l.readChar()
+					if l.eof() {
+						return out
+					}
+					out = append(out, l.ch)
+					continue
+				}
+				if l.ch == c || l.ch == '\n' {
+					break
+				}
+			}
+			continue
+		case '{':
+			depth++
+		case '}':
+			depth--
+		}
+		out = append(out, l.ch)
+	}
+	return out
+}
+
+// Input is the text being lexed.
+func (l *Lexer) Input() string { return l.input }
 
 // longBracketLevel says whether a long bracket opens at the current '[':
 // [[ is level 0, [==[ level 2. It is -1 when none does; nothing is read.

@@ -340,11 +340,14 @@ func (p *Project) resolve(from, spec string) (string, error) {
 		if _, ok := p.overlay[c]; ok {
 			return c, nil
 		}
+		if p.virtual {
+			continue
+		}
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
 			return c, nil
 		}
 	}
-	if info, err := os.Stat(target + ".lua"); err == nil && !info.IsDir() {
+	if info, err := os.Stat(target + ".lua"); !p.virtual && err == nil && !info.IsDir() {
 		name, _ := requireName(p.rel(target + ".lua"))
 		return "", fmt.Errorf("Cannot import '%s': it is a plain Lua file; load it with require(\"%s\")", spec, name)
 	}

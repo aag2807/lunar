@@ -48,6 +48,36 @@ jobs:
           LUNAR_REQUIRE_CORPORA: "1"
         run: go test -race ./...
 
+  # The compiler as WebAssembly: every example compiled in memory through
+  # the JavaScript API must give the native compiler's Lua byte for byte,
+  # and run under Lua 5.3 and 5.4.
+  wasm:
+    name: wasm (browser build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Lua 5.3 and 5.4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.3 lua5.4
+
+      - name: Build and compare
+        run: make test-wasm
+
+      - name: Size
+        run: |
+          ls -l dist/lunar.wasm
+          echo "gzip: $(gzip -9 -c dist/lunar.wasm | wc -c) bytes"
+
   windows:
     name: windows (paths)
     runs-on: windows-latest

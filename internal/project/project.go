@@ -127,6 +127,11 @@ type Options struct {
 	RequireConfig bool
 	// HostModules adds to the config's hostModules.
 	HostModules []string
+	// Virtual reads nothing from disk: every script and declaration is in
+	// Overlay, under Dir (an absolute path, "/" by default), and there is
+	// no lunar.config.json. Embedders with no file system, such as the
+	// WebAssembly build, compile this way.
+	Virtual bool
 }
 
 // Project is what Open found: where everything is and how to compile it.
@@ -146,6 +151,8 @@ type Project struct {
 	HostModules map[string]bool
 
 	overlay map[string]string
+	// virtual is set by Options.Virtual: files exist only in overlay.
+	virtual bool
 	// configPath is the config file, when there is one; wholeFolder says
 	// the project is the whole root, not files named on the command line.
 	configPath  string
@@ -186,6 +193,9 @@ func configError(format string, args ...any) diag.List {
 
 // Open reads the configuration and finds the scripts and declarations.
 func Open(opts Options) (*Project, diag.List) {
+	if opts.Virtual {
+		return openVirtual(opts)
+	}
 	start := opts.Dir
 	if start == "" && len(opts.Files) > 0 {
 		start = filepath.Dir(opts.Files[0])
@@ -408,6 +418,75 @@ func (p *Project) scan(path, suffix string) ([]string, error) {
 	return out, err
 }
 
+// openVirtual is Open for Options.Virtual: the root is Dir, the
+// declarations are the overlay's *.d.lunar files under it, and the sources
+// are Files, or else every other .lunar file in the overlay under it.
+func openVirtual(opts Options) (*Project, diag.List) {
+	root := opts.Dir
+	if root == "" {
+		root = "/"
+	}
+	if !filepath.IsAbs(root) && !strings.HasPrefix(filepath.ToSlash(root), "/") {
+		return nil, configError("a virtual project's Dir must be absolute, got '%s'", root)
+	}
+	root = filepath.Clean(root)
+	// Paths are kept clean in the OS's own form, so the overlay finds what
+	// imports resolve to (filepath.Join) on every platform.
+	overlay := make(map[string]string, len(opts.Overlay))
+	for file, text := range opts.Overlay {
+		overlay[filepath.Clean(file)] = text
+	}
+	p := &Project{Root: root, overlay: overlay, virtual: true, CopyLua: false, Target: "lua53"}
+	if opts.Target != "" {
+		p.Target = opts.Target
+	}
+	if !supportedTargets[p.Target] {
+		return nil, configError("unsupported target '%s' (supported: lua53, lua54)", p.Target)
+	}
+	if opts.SourceMap != nil {
+		p.SourceMap = *opts.SourceMap
+	}
+	if diags := checkHostModules(opts.HostModules); diags != nil {
+		return nil, diags
+	}
+	p.HostModules = map[string]bool{}
+	for _, name := range opts.HostModules {
+		p.HostModules[name] = true
+	}
+	inRoot := func(file string) bool {
+		rel, err := filepath.Rel(root, file)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	for file := range overlay {
+		if !inRoot(file) {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(file, ".d.lunar"):
+			p.DeclFiles = append(p.DeclFiles, file)
+		case strings.HasSuffix(file, ".lunar") && len(opts.Files) == 0:
+			p.Sources = append(p.Sources, file)
+		}
+	}
+	for _, f := range opts.Files {
+		f = filepath.Clean(f)
+		if !inRoot(f) {
+			return nil, configError("%s is outside the virtual root (%s)", f, root)
+		}
+		if _, ok := overlay[f]; !ok {
+			return nil, configError("%s is not in the overlay", f)
+		}
+		p.Sources = append(p.Sources, f)
+	}
+	p.wholeFolder = len(opts.Files) == 0
+	sort.Strings(p.DeclFiles)
+	sort.Strings(p.Sources)
+	if diags := p.reservedFolder(p.Sources, p.DeclFiles); diags != nil {
+		return nil, diags
+	}
+	return p, nil
+}
+
 // read returns a file's text, preferring an unsaved buffer; a runtime
 // module's comes from the binary.
 func (p *Project) read(path string) (string, error) {
@@ -416,6 +495,9 @@ func (p *Project) read(path string) (string, error) {
 	}
 	if isRuntime(path) {
 		return readRuntime(path)
+	}
+	if p.virtual {
+		return "", &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
 	}
 	data, err := os.ReadFile(path)
 	return string(data), err

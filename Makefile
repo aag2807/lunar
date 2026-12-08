@@ -17,7 +17,7 @@ BINDIR    ?= $(PREFIX)/bin
 LUNAR_BIN     := $(DIST_DIR)/lunar$(EXE_EXT)
 LUNAR_LSP_BIN := $(DIST_DIR)/lunar-lsp$(EXE_EXT)
 
-.PHONY: all build build-lunar build-lunar-lsp install uninstall test test-lua fmt vet clean help
+.PHONY: all build build-lunar build-lunar-lsp wasm test-wasm install uninstall test test-lua fmt vet clean help
 
 all: build
 
@@ -29,6 +29,17 @@ build-lunar:
 
 build-lunar-lsp:
 	$(GO) build $(GOFLAGS) -o $(LUNAR_LSP_BIN) ./cmd/lunar-lsp
+
+## wasm: build dist/lunar.wasm (the compiler for browsers) and copy Go's wasm_exec.js beside it
+WASM_EXEC := $(firstword $(wildcard $(shell $(GO) env GOROOT)/lib/wasm/wasm_exec.js $(shell $(GO) env GOROOT)/misc/wasm/wasm_exec.js))
+
+wasm:
+	GOOS=js GOARCH=wasm $(GO) build $(GOFLAGS) -trimpath -ldflags="-s -w" -o $(DIST_DIR)/lunar.wasm ./cmd/lunar-wasm
+	cp "$(WASM_EXEC)" $(DIST_DIR)/wasm_exec.js
+
+## test-wasm: compile every example with dist/lunar.wasm and with dist/lunar, and require the same Lua
+test-wasm: build-lunar wasm
+	node cmd/lunar-wasm/smoke.mjs
 
 ## install: copy the binaries to $(BINDIR); the stdlib declarations are built in
 install: build

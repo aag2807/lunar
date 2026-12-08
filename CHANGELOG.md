@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The compiler as WebAssembly, for browsers and other JavaScript hosts:
+  `make wasm` builds `dist/lunar.wasm` (with Go's `wasm_exec.js`), which
+  defines a global `lunar` with `compile(src, {target, declarations,
+  hostModules})`, `hover(src, offset)` and `complete(src, offset)`. It
+  compiles in memory, with no file system, and gives the native compiler's
+  Lua byte for byte; `make test-wasm` (and a CI job) checks every example
+  that way and runs the result under Lua 5.3 and 5.4. Positions are
+  JavaScript string indices (UTF-16). See README, "In the browser".
+- `project.Options.Virtual`: a project whose scripts and declarations all
+  live in the overlay, for embedders with no file system.
+
+### Fixed
+
+- `GOOS=js` and `GOOS=wasip1` builds failed on the output-folder lock
+  (`syscall.Flock`); those hosts take no lock.
+
 ## 2.2.0 (2026-11-30)
 
 ### Added

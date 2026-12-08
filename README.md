@@ -251,6 +251,36 @@ declare namespace audio
 end
 ```
 
+## In the browser
+
+The compiler also builds to WebAssembly (`make wasm`: `dist/lunar.wasm`,
+about 2.3 MB gzipped, plus Go's `dist/wasm_exec.js`). It compiles in memory
+and touches no file system:
+
+```js
+// after <script src="wasm_exec.js">
+globalThis.__lunarReady = (lunar) => {
+  const out = lunar.compile(source, { target: "lua54" });
+  out.ok;           // no errors, Lua generated
+  out.lua;          // the same Lua the CLI writes
+  out.lineMap;      // Lunar line for each Lua line (0 if none)
+  out.diagnostics;  // [{file, line, column, endLine, endColumn, severity, code, message}]
+  out.modules;      // runtime modules the script needs: {"lunar/json.lua": "..."}
+
+  lunar.hover(source, offset);     // {text, start, end} or null
+  lunar.complete(source, offset);  // [{label, kind, detail}]
+};
+const go = new Go();
+WebAssembly.instantiateStreaming(fetch("lunar.wasm"), go.importObject)
+  .then(({ instance }) => go.run(instance));
+```
+
+Host globals are declared with `declarations` (declaration source, checked
+as `host.d.lunar`). Offsets and columns are JavaScript string indices
+(UTF-16 units), lines count from 1. `make test-wasm` compiles every example
+through the WebAssembly build and requires the native compiler's Lua byte
+for byte.
+
 ## Editor support
 
 `lunar lsp` is the language server. It reads the same configuration and

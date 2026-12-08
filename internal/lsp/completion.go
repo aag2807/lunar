@@ -336,28 +336,38 @@ func (s *Server) repairedIndex(path string, from, offset int) *types.Index {
 		}
 	}
 	if prog != nil {
-		text := s.file(path).Text
-		if offset > len(text) {
-			offset = len(text)
-		}
-		if from > offset {
-			from = offset
-		}
-		lineStart := strings.LastIndexByte(text[:from], '\n') + 1
-		lineEnd := len(text)
-		if nl := strings.IndexByte(text[offset:], '\n'); nl >= 0 {
-			lineEnd = offset + nl
-		}
-		repaired := text[:lineStart] + strings.Repeat(" ", lineEnd-lineStart) + text[lineEnd:]
-		for i := 0; i < 6; i++ {
-			if fixed, ok := prog.WithText(path, repaired); ok {
-				return fixed.Index
-			}
-			repaired += "\nend"
+		if ix := repairIndex(prog, path, s.file(path).Text, from, offset); ix != nil {
+			return ix
 		}
 	}
 	if m != nil {
 		return m.Index
+	}
+	return nil
+}
+
+// repairIndex checks text again in prog with the lines from the one
+// holding from to the one holding offset blanked, closing up to six blocks
+// still open, and returns the index of the first version that parses, or
+// nil.
+func repairIndex(prog *project.Program, path, text string, from, offset int) *types.Index {
+	if offset > len(text) {
+		offset = len(text)
+	}
+	if from > offset {
+		from = offset
+	}
+	lineStart := strings.LastIndexByte(text[:from], '\n') + 1
+	lineEnd := len(text)
+	if nl := strings.IndexByte(text[offset:], '\n'); nl >= 0 {
+		lineEnd = offset + nl
+	}
+	repaired := text[:lineStart] + strings.Repeat(" ", lineEnd-lineStart) + text[lineEnd:]
+	for i := 0; i < 6; i++ {
+		if fixed, ok := prog.WithText(path, repaired); ok {
+			return fixed.Index
+		}
+		repaired += "\nend"
 	}
 	return nil
 }
@@ -382,8 +392,6 @@ func (s *Server) completion(uri string, pos Position) (interface{}, error) {
 	path := uriToPath(uri)
 	text := s.file(path).Text
 	offset := s.offsetAt(path, pos)
-	prefix, start := identBefore(text, offset)
-	lowered := strings.ToLower(prefix)
 	items := []CompletionItem{}
 	if inCommentOrString(text, offset) {
 		// setKind("br|"): the strings a union of string literals allows.
@@ -400,6 +408,16 @@ func (s *Server) completion(uri string, pos Position) (interface{}, error) {
 		return CompletionList{Items: items}, nil
 	}
 	ix := s.completionIndex(path, offset)
+	return CompletionList{Items: completeWith(ix, path, text, offset)}, nil
+}
+
+// completeWith lists what may be typed at offset in text, outside strings
+// and comments, from what ix knows: members after '.' or ':', otherwise
+// the names in scope (only types where a type goes) and keywords.
+func completeWith(ix *types.Index, path, text string, offset int) []CompletionItem {
+	prefix, start := identBefore(text, offset)
+	lowered := strings.ToLower(prefix)
+	items := []CompletionItem{}
 
 	// After '.' or ':': the members of what is on the left.
 	if start > 0 && (text[start-1] == '.' || text[start-1] == ':') {
@@ -408,6 +426,9 @@ func (s *Server) completion(uri string, pos Position) (interface{}, error) {
 			end-- // e?.
 		}
 		chain := chainBefore(text, end)
+		if ix == nil {
+			return items
+		}
 		t, sym := typeOfChainIn(ix, path, chain, end)
 		var list []member
 		switch typ := t.(type) {
@@ -430,7 +451,7 @@ func (s *Server) completion(uri string, pos Position) (interface{}, error) {
 				items = append(items, CompletionItem{Label: m.name, Kind: m.kind, Detail: typeString(m.typ)})
 			}
 		}
-		return CompletionList{Items: items}, nil
+		return items
 	}
 
 	// Otherwise every name in scope here, innermost first, then what the
@@ -475,14 +496,14 @@ func (s *Server) completion(uri string, pos Position) (interface{}, error) {
 				items = append(items, CompletionItem{Label: name, Kind: InterfaceKind})
 			}
 		}
-		return CompletionList{Items: items}, nil
+		return items
 	}
 	for _, kw := range keywords {
 		if !seen[kw] && strings.HasPrefix(kw, lowered) {
 			items = append(items, CompletionItem{Label: kw, Kind: KeywordCompletion})
 		}
 	}
-	return CompletionList{Items: items}, nil
+	return items
 }
 
 // signatureHelp finds the call the cursor is in and shows its parameters,

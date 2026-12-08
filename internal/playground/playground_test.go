@@ -1,0 +1,160 @@
+package playground
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestCompileGeneratesLuaWithoutTouchingDisk(t *testing.T) {
+	var s Session
+	res := s.Compile("local n: number = 1 + 2\nprint(n)\n", Options{Target: "lua54"})
+	if !res.OK {
+		t.Fatalf("not ok: %+v", res.Diagnostics)
+	}
+	if !strings.Contains(res.Lua, "local n = 1 + 2") {
+		t.Errorf("lua = %q", res.Lua)
+	}
+	if strings.Contains(res.Lua, "sourceMappingURL") {
+		t.Errorf("source-map comment left in: %q", res.Lua)
+	}
+	if res.Target != "lua54" || res.Version == "" {
+		t.Errorf("target %q version %q", res.Target, res.Version)
+	}
+	if len(res.LineMap) == 0 || res.LineMap[0] != 1 {
+		t.Errorf("line map = %v", res.LineMap)
+	}
+}
+
+func TestTypeErrorIsPositionedAndNothingIsGenerated(t *testing.T) {
+	var s Session
+	res := s.Compile("local ok = true\nlocal n: number = \"x\"\n", Options{})
+	if res.OK || res.Lua != "" {
+		t.Fatalf("expected an error, got ok=%v lua=%q", res.OK, res.Lua)
+	}
+	if len(res.Diagnostics) == 0 {
+		t.Fatal("no diagnostics")
+	}
+	d := res.Diagnostics[0]
+	if d.File != "main.lunar" || d.Line != 2 || d.Severity != "error" || d.Message == "" {
+		t.Errorf("diagnostic = %+v", d)
+	}
+}
+
+func TestSyntaxErrorIsReported(t *testing.T) {
+	var s Session
+	res := s.Compile("local function f(\n", Options{})
+	if res.OK || len(res.Diagnostics) == 0 {
+		t.Fatalf("expected a syntax error, got %+v", res)
+	}
+}
+
+func TestHostDeclarationsAreSeen(t *testing.T) {
+	var s Session
+	decls := "declare namespace dom\n    function query(sel: string): any\nend\n"
+	ok := s.Compile("local el = dom.query(\"#app\")\n", Options{Declarations: decls})
+	if !ok.OK {
+		t.Fatalf("with declarations: %+v", ok.Diagnostics)
+	}
+	bad := s.Compile("local el = dom.query(42)\n", Options{Declarations: decls})
+	if bad.OK {
+		t.Fatal("dom.query(42) should not check")
+	}
+}
+
+func TestUTF16ColumnsAfterNonASCII(t *testing.T) {
+	// "é" is two bytes but one UTF-16 unit; "😀" four bytes, two units.
+	text := "ok\né😀x\n"
+	if got := utf16Column(text, 2, 7); got != 4 {
+		t.Errorf("utf16Column = %d, want 4", got)
+	}
+	x := strings.Index(text, "x")
+	if got := utf16Offset(text, x); got != 6 {
+		t.Errorf("utf16Offset = %d, want 6", got)
+	}
+	if got := byteOffset(text, 6); got != x {
+		t.Errorf("byteOffset = %d, want %d", got, x)
+	}
+	var s Session
+	src := "local s = \"é😀\"\nlocal n: number = s\n"
+	res := s.Compile(src, Options{})
+	if len(res.Diagnostics) == 0 || res.Diagnostics[0].Line != 2 {
+		t.Fatalf("diagnostics = %+v", res.Diagnostics)
+	}
+}
+
+func TestRuntimeModuleComesBackAsModule(t *testing.T) {
+	var s Session
+	res := s.Compile("import * as json from \"lunar/json\"\nprint(json.encode({ a = 1 }))\n", Options{Target: "lua54"})
+	if !res.OK {
+		t.Fatalf("not ok: %+v", res.Diagnostics)
+	}
+	if _, ok := res.Modules["lunar/json.lua"]; !ok {
+		t.Errorf("modules = %v", keys(res.Modules))
+	}
+	host := s.Compile("import * as json from \"lunar/json\"\nprint(json.encode({ a = 1 }))\n", Options{HostModules: []string{"lunar/json"}})
+	if _, ok := host.Modules["lunar/json.lua"]; ok || !host.OK {
+		t.Errorf("host module returned anyway, or failed: %+v", host.Diagnostics)
+	}
+}
+
+func TestBadTargetIsADiagnostic(t *testing.T) {
+	var s Session
+	res := s.Compile("print(1)\n", Options{Target: "lua51"})
+	if res.OK || len(res.Diagnostics) == 0 || !strings.Contains(res.Diagnostics[0].Message, "lua51") {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestHoverDescribesLocalAndMember(t *testing.T) {
+	var s Session
+	src := "class Cart\n    total(): number\n        return 1\n    end\nend\nlocal cart: Cart = Cart()\nlocal t = cart.total()\n"
+	s.Compile(src, Options{})
+	h, ok := s.Hover(src, strings.LastIndex(src, "total")+1)
+	if !ok || !strings.Contains(h.Text, "total") || !strings.Contains(h.Text, "number") {
+		t.Fatalf("hover = %+v, %v", h, ok)
+	}
+	if src[h.Start:h.End] != "total" {
+		t.Errorf("range covers %q", src[h.Start:h.End])
+	}
+}
+
+func TestCompleteMembersWhileTyping(t *testing.T) {
+	var s Session
+	base := "class Cart\n    total(): number\n        return 1\n    end\n    add(p: number): void\n    end\nend\nlocal cart: Cart = Cart()\n"
+	s.Compile(base, Options{})
+	typing := base + "cart."
+	items := s.Complete(typing, len(typing))
+	labels := map[string]bool{}
+	for _, it := range items {
+		labels[it.Label] = true
+	}
+	if !labels["total"] || !labels["add"] {
+		t.Fatalf("completions = %+v", items)
+	}
+	scope := s.Complete(base+"ca", len(base)+2)
+	found := false
+	for _, it := range scope {
+		if it.Label == "cart" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("scope completions = %+v", scope)
+	}
+}
+
+func TestCompleteInsideStringOffersNothing(t *testing.T) {
+	var s Session
+	src := "local s = \"ca"
+	if items := s.Complete(src, len(src)); len(items) != 0 {
+		t.Errorf("got %+v", items)
+	}
+}
+
+func keys(m map[string]string) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

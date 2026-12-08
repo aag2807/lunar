@@ -17,7 +17,31 @@ type Lexer struct {
 	// unterminated names what reached the end of input unclosed, if
 	// anything did; NextToken turns it into an ILLEGAL token.
 	unterminated string
+	// templates are the template literals read so far, by the offset of
+	// their opening backtick.
+	templates map[int]*Template
+	// inTemplate marks a lexer for a template's ${...}: its strings also
+	// accept \` and \$, which the template around them allows.
+	inTemplate bool
 }
+
+// Template is a template literal as written: its text parts, decoded, and
+// between each two the source of an ${...} expression with its place.
+type Template struct {
+	Parts []string
+	Exprs []TemplateExpr
+}
+
+// TemplateExpr is the source text of one ${...}, without the braces, and
+// where its first character is: byte offset, line and byte column from 1.
+type TemplateExpr struct {
+	Text                 string
+	Offset, Line, Column int
+}
+
+// Template returns the template literal whose backtick is at offset, if
+// this lexer read one there.
+func (l *Lexer) Template(offset int) *Template { return l.templates[offset] }
 
 // NewFile lexes input, recording path as every token's File.
 func NewFile(path, input string) *Lexer {
@@ -32,7 +56,7 @@ func (l *Lexer) Source() string { return l.input }
 // NewFragment lexes part of a line, such as a template's ${...}: unlike a
 // chunk, its first line is never a "#!" line, so ${#items} is a length.
 func NewFragment(path, input string) *Lexer {
-	l := &Lexer{input: input, line: 1, column: 0, file: path}
+	l := &Lexer{input: input, line: 1, column: 0, file: path, inTemplate: true}
 	l.readChar()
 	return l
 }
@@ -437,7 +461,15 @@ func (l *Lexer) readString(delimiter byte) string {
 		}
 		if l.ch == '\\' {
 			l.readChar()
-			result = l.escape(result, 0)
+			if l.inTemplate && l.ch == '$' {
+				result = append(result, '$')
+				continue
+			}
+			var extra byte
+			if l.inTemplate {
+				extra = '`'
+			}
+			result = l.escape(result, extra)
 			continue
 		}
 		if l.ch == delimiter {
@@ -591,7 +623,9 @@ func hexValue(ch byte) int {
 }
 
 func (l *Lexer) readTemplateString() string {
-	var result []byte
+	start := l.position // the backtick
+	t := &Template{}
+	var result, part []byte
 
 	for {
 		l.readChar()
@@ -605,9 +639,12 @@ func (l *Lexer) readTemplateString() string {
 			// \$ keeps a literal ${ out of interpolation.
 			if l.ch == '$' {
 				result = append(result, '$')
+				part = append(part, '$')
 				continue
 			}
+			n := len(result)
 			result = l.escape(result, '`')
+			part = append(part, result[n:]...)
 			continue
 		}
 		if l.ch == '`' {
@@ -615,62 +652,113 @@ func (l *Lexer) readTemplateString() string {
 			break
 		}
 		if l.ch == '$' && l.peekChar() == '{' {
-			result = l.readTemplateExpression(result)
+			t.Parts = append(t.Parts, string(part))
+			part = part[:0:0]
+			result = l.readTemplateExpression(result, t)
 			continue
 		}
 		result = append(result, l.ch)
+		part = append(part, l.ch)
 	}
 
+	t.Parts = append(t.Parts, string(part))
+	if l.templates == nil {
+		l.templates = map[int]*Template{}
+	}
+	l.templates[start] = t
 	return string(result)
 }
 
-// readTemplateExpression copies a template's ${...} as written, from its
-// '$' to the matching '}': its escapes belong to the strings inside it, which
-// the expression's own lexer decodes. It stops on the '}', or at end of input.
-func (l *Lexer) readTemplateExpression(out []byte) []byte {
-	out = append(out, '$')
-	l.readChar()
-	out = append(out, '{')
-	depth := 1
-	for depth > 0 {
-		l.readChar()
-		if l.eof() {
-			return out
-		}
-		switch c := l.ch; c {
-		case '"', '\'':
-			out = append(out, c)
-			for {
-				l.readChar()
-				if l.eof() {
-					return out
-				}
-				out = append(out, l.ch)
-				if l.ch == '\\' {
-					l.readChar()
-					if l.eof() {
-						return out
-					}
-					out = append(out, l.ch)
-					continue
-				}
-				if l.ch == c || l.ch == '\n' {
-					break
-				}
-			}
-			continue
-		case '{':
-			depth++
-		case '}':
-			depth--
-		}
-		out = append(out, l.ch)
+// readTemplateExpression records the ${...} that starts at the current '$'
+// and appends it, as written, to the literal. It stops on the closing '}',
+// or at the end of input.
+func (l *Lexer) readTemplateExpression(out []byte, t *Template) []byte {
+	l.readChar() // '{'
+	from, line, column := l.readPosition, l.line, l.column+1
+	l.skipExpression()
+	to := l.position
+	if l.eof() || to > len(l.input) {
+		to = len(l.input)
+	}
+	if from > to {
+		from = to
+	}
+	t.Exprs = append(t.Exprs, TemplateExpr{Text: l.input[from:to], Offset: from, Line: line, Column: column})
+	out = append(out, '$', '{')
+	out = append(out, l.input[from:to]...)
+	if !l.eof() {
+		out = append(out, '}')
 	}
 	return out
 }
 
-// Input is the text being lexed.
-func (l *Lexer) Input() string { return l.input }
+// skipExpression reads from the '{' of an ${ to its matching '}', and stops
+// on it. Braces inside strings and nested templates do not count.
+func (l *Lexer) skipExpression() {
+	depth := 1
+	for {
+		l.readChar()
+		if l.eof() {
+			return
+		}
+		switch c := l.ch; c {
+		case '"', '\'':
+			l.skipQuoted(c)
+		case '`':
+			l.skipTemplate()
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return
+			}
+		}
+	}
+}
+
+// skipQuoted reads a short string from its opening quote, and stops on the
+// closing one, or on its last character when a line break ends it.
+func (l *Lexer) skipQuoted(q byte) {
+	for {
+		if p := l.peekChar(); l.readPosition >= len(l.input) || p == '\n' || p == '\r' {
+			return
+		}
+		l.readChar()
+		if l.ch == '\\' {
+			l.readChar()
+			if l.ch == '\r' && l.peekChar() == '\n' {
+				l.readChar()
+			}
+			continue
+		}
+		if l.ch == q {
+			return
+		}
+	}
+}
+
+// skipTemplate reads a template nested in an ${...} from its backtick, and
+// stops on the closing one.
+func (l *Lexer) skipTemplate() {
+	for {
+		l.readChar()
+		switch {
+		case l.eof():
+			return
+		case l.ch == '\\':
+			l.readChar()
+			if l.ch == '\r' && l.peekChar() == '\n' {
+				l.readChar()
+			}
+		case l.ch == '`':
+			return
+		case l.ch == '$' && l.peekChar() == '{':
+			l.readChar()
+			l.skipExpression()
+		}
+	}
+}
 
 // longBracketLevel says whether a long bracket opens at the current '[':
 // [[ is level 0, [==[ level 2. It is -1 when none does; nothing is read.

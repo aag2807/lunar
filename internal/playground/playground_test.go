@@ -279,3 +279,37 @@ func TestModuleNamedHostAndUsageTarget(t *testing.T) {
 		t.Errorf("usage error target %q", bad.Target)
 	}
 }
+
+func TestTemplateEdgeCases(t *testing.T) {
+	compiles := []string{
+		"print(`${\"\\`\"}`)\n",                   // escaped backtick in an expression string
+		"print(`${\"a\\$b\"}`)\n",                 // escaped dollar in an expression string
+		"local s = `${\"a\\\r\nb\"}`\nprint(s)\n", // backslash-CRLF continuation inside ${}
+		"local s = `${ `a}b` }`\nprint(s)\n",      // a brace in a nested template's text
+		"local x = 1\nprint(`\\${x} ${x}`)\n",     // \${ stays text
+	}
+	for _, src := range compiles {
+		var s Session
+		if res := s.Compile(src, Options{}); !res.OK {
+			t.Errorf("%q rejected: %+v", src, res.Diagnostics)
+		}
+	}
+	// \${x} is text: the Lua keeps "${x}" and interpolates the second only
+	var s Session
+	res := s.Compile("local x = 1\nprint(`\\${x} ${x}`)\n", Options{})
+	if !strings.Contains(res.Lua, "${x} ") {
+		t.Errorf("\\${ interpolated:\n%s", res.Lua)
+	}
+	// a string broken by a line break inside ${} is an error, not a crash
+	for _, src := range []string{"local s = `${\"a\n}`\n", "local s = `${'a\n}`\n"} {
+		var s Session
+		if res := s.Compile(src, Options{}); res.OK || len(res.Diagnostics) == 0 || res.Diagnostics[0].Code == "internal" {
+			t.Errorf("%q: %+v", src, res.Diagnostics)
+		}
+	}
+	// positions after a \${ that is text
+	res = s.Compile("print(`\\${name} ${m}`)\n", Options{})
+	if len(res.Diagnostics) == 0 || res.Diagnostics[0].Column != 19 {
+		t.Errorf("after \\${: %+v", res.Diagnostics)
+	}
+}

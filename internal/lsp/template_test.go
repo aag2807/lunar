@@ -42,3 +42,18 @@ func TestRenameInsideATemplateAfterEscapes(t *testing.T) {
 		}
 	}
 }
+
+// A \${ is text, so it is not an occurrence; the real ${name} after it is.
+func TestRenameAfterEscapedInterpolation(t *testing.T) {
+	c := newClient(t)
+	c.open("main.lunar")
+	text := "local name = \"ada\"\nprint(`\\${name} ${name}`)\n"
+	c.change("main.lunar", text)
+	c.diagnosticsFor("main.lunar")
+	edit := decode[WorkspaceEdit](t, c.request("textDocument/rename", map[string]any{
+		"textDocument": map[string]any{"uri": c.uri("main.lunar")}, "position": at(t, text, "name", 1, 0), "newName": "who"}))
+	edits := edit.Changes[c.uri("main.lunar")]
+	if len(edits) != 2 || edits[1].Range.Start.Line != 1 || edits[1].Range.Start.Character != 18 {
+		t.Errorf("edits %+v", edits)
+	}
+}

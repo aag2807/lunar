@@ -461,151 +461,29 @@ func (p *Parser) parseTemplateLiteral() ast.Expression {
 		Expressions: []ast.Expression{},
 	}
 
-	// Parse the template string and extract parts and expressions
-	raw := token.Literal
-	var currentPart strings.Builder
-	i := 0
-	// Where each ${...} starts in the file: the literal has its escapes
-	// decoded, so its byte positions are not the source's.
-	starts := templateExpressionStarts(p.l.Input(), token)
-	nth := 0
-
-	for i < len(raw) {
-		// Look for ${ pattern
-		if i < len(raw)-1 && raw[i] == '$' && raw[i+1] == '{' {
-			// Add the current part
-			template.Parts = append(template.Parts, currentPart.String())
-			currentPart.Reset()
-
-			// Find the matching }
-			i += 2 // skip ${
-			braceCount := 1
-			exprStart := i
-
-			for i < len(raw) && braceCount > 0 {
-				// A string inside the expression may hold braces: ${"}"}.
-				if q := raw[i]; q == '"' || q == '\'' {
-					for i++; i < len(raw) && raw[i] != q; i++ {
-						if raw[i] == '\\' {
-							i++
-						}
-					}
-					i++
-					continue
-				}
-				if raw[i] == '{' {
-					braceCount++
-				} else if raw[i] == '}' {
-					braceCount--
-				}
-				if braceCount > 0 {
-					i++
-				}
-			}
-
-			// Parse the expression, then place its tokens where it is in
-			// the file (it was lexed on its own, from line 1 of no file),
-			// so errors, hover and rename point inside the template.
-			exprStr := raw[exprStart:i]
-			exprLexer := lexer.NewFragment(token.File, exprStr)
-			exprParser := New(exprLexer)
-			expr := exprParser.parseExpression(LOWEST)
-			at := Position{Offset: token.Offset + 1 + exprStart, Line: token.Line, Column: token.Column + 1 + exprStart}
-			if nth < len(starts) {
-				at = starts[nth]
-			}
-			nth++
-			placeTokens(reflect.ValueOf(expr), at.Offset, at.Line, at.Column)
-
-			if len(exprParser.Errors()) > 0 {
-				for _, err := range exprParser.Errors() {
-					p.addError("Template expression error: "+err.Message, token)
-				}
-				return nil
-			}
-
-			template.Expressions = append(template.Expressions, expr)
-			i++ // skip the closing }
-		} else {
-			// Bytes, not characters: string(raw[i]) turned each byte of a
-			// UTF-8 character into a character of its own.
-			currentPart.WriteByte(raw[i])
-			i++
-		}
+	// The lexer recorded the template's parts and where each ${...} is in
+	// the file; each expression is parsed on its own, then its tokens are
+	// placed there, so errors, hover and rename point inside the template.
+	t := p.l.Template(token.Offset)
+	if t == nil {
+		template.Parts = append(template.Parts, token.Literal)
+		return template
 	}
-
-	// Add the final part
-	template.Parts = append(template.Parts, currentPart.String())
+	template.Parts = append(template.Parts, t.Parts...)
+	for _, e := range t.Exprs {
+		exprParser := New(lexer.NewFragment(token.File, e.Text))
+		expr := exprParser.parseExpression(LOWEST)
+		placeTokens(reflect.ValueOf(expr), e.Offset, e.Line, e.Column)
+		if len(exprParser.Errors()) > 0 {
+			for _, err := range exprParser.Errors() {
+				p.addError("Template expression error: "+err.Message, token)
+			}
+			return nil
+		}
+		template.Expressions = append(template.Expressions, expr)
+	}
 
 	return template
-}
-
-// Position is a place in a file: byte offset, line and byte column from 1.
-type Position struct{ Offset, Line, Column int }
-
-// templateExpressionStarts walks a template literal's source, as the lexer
-// read it, and returns where the first character of each ${...} is. Lines
-// end as the lexer ends them: "\n", "\r\n" or a lone "\r".
-func templateExpressionStarts(src string, tok lexer.Token) []Position {
-	i := tok.Offset + 1 // just past the backtick
-	if tok.Offset < 0 || i > len(src) || src[tok.Offset] != '`' {
-		return nil
-	}
-	line, col := tok.Line, tok.Column+1
-	next := func() {
-		switch src[i] {
-		case '\r':
-			if i+1 < len(src) && src[i+1] == '\n' {
-				i++
-			}
-			line, col = line+1, 1
-		case '\n':
-			line, col = line+1, 1
-		default:
-			col++
-		}
-		i++
-	}
-	var out []Position
-	for i < len(src) && src[i] != '`' {
-		switch {
-		case src[i] == '\\':
-			next()
-			if i < len(src) {
-				next()
-			}
-		case src[i] == '$' && i+1 < len(src) && src[i+1] == '{':
-			next()
-			next()
-			out = append(out, Position{Offset: i, Line: line, Column: col})
-			for depth := 1; i < len(src) && depth > 0; {
-				switch c := src[i]; c {
-				case '"', '\'':
-					next()
-					for i < len(src) && src[i] != c && src[i] != '\n' {
-						if src[i] == '\\' {
-							next()
-						}
-						if i < len(src) {
-							next()
-						}
-					}
-					if i < len(src) {
-						next()
-					}
-					continue
-				case '{':
-					depth++
-				case '}':
-					depth--
-				}
-				next()
-			}
-		default:
-			next()
-		}
-	}
-	return out
 }
 
 // placeTokens moves every token in a node parsed from part of a line (a

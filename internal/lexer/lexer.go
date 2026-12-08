@@ -29,6 +29,14 @@ func NewFile(path, input string) *Lexer {
 // Source is the text being lexed.
 func (l *Lexer) Source() string { return l.input }
 
+// NewFragment lexes part of a line, such as a template's ${...}: unlike a
+// chunk, its first line is never a "#!" line, so ${#items} is a length.
+func NewFragment(path, input string) *Lexer {
+	l := &Lexer{input: input, line: 1, column: 0, file: path}
+	l.readChar()
+	return l
+}
+
 func New(input string) *Lexer {
 	l := &Lexer{input: input, line: 1, column: 0}
 	l.readChar()

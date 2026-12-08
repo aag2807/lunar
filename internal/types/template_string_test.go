@@ -210,3 +210,18 @@ local empty: string = ` + "``" + `
 		}
 	}
 }
+
+// ${#xs} is a length: a template's expression is lexed as a fragment, not
+// as a chunk whose first line may be a "#!" line.
+func TestTemplateStringLengthOperator(t *testing.T) {
+	input := "local xs: number[] = { 1, 2 }\nlocal s: string = `${#xs} items, first ${xs[1]}`\n"
+	l := lexer.New(input)
+	p := parser.New(l)
+	statements := p.Parse()
+	if len(p.Errors()) > 0 {
+		t.Fatalf("Parser errors: %v", p.Errors())
+	}
+	if errs := NewChecker().Check(statements); len(errs) > 0 {
+		t.Fatalf("type errors: %v", errs[0].Message)
+	}
+}

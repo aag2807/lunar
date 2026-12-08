@@ -158,3 +158,43 @@ func keys(m map[string]string) []string {
 	}
 	return out
 }
+
+func TestModulesAreImportableButNotCompiled(t *testing.T) {
+	var s Session
+	opts := Options{Modules: map[string]string{
+		"h.lunar": "export function h(tag: string): string\n    return tag\nend\n",
+	}}
+	res := s.Compile("import { h } from \"h\"\nlocal x: string = h(\"div\")\n", opts)
+	if !res.OK {
+		t.Fatalf("not ok: %+v", res.Diagnostics)
+	}
+	if !strings.Contains(res.Lua, "require(\"h\")") || len(res.Modules) != 0 {
+		t.Errorf("lua %q modules %v", res.Lua, keys(res.Modules))
+	}
+	bad := s.Compile("import { h } from \"h\"\nlocal x: number = h(\"div\")\n", opts)
+	if bad.OK {
+		t.Error("a type error through an imported module was missed")
+	}
+}
+
+func TestHoverIgnoresAnOlderText(t *testing.T) {
+	var s Session
+	orig := "local total: number = 1\nprint(total)\n"
+	s.Compile(orig, Options{})
+	edited := "x x\n" + orig // does not parse
+	if h, ok := s.Hover(edited, strings.LastIndex(edited, "total")+1); ok {
+		t.Errorf("hover on a text that does not parse answered %+v", h)
+	}
+	if _, ok := s.Hover(orig, strings.LastIndex(orig, "total")+1); !ok {
+		t.Error("hover on the checked text failed")
+	}
+}
+
+func TestColumnsAfterCarriageReturnOnlyLines(t *testing.T) {
+	if got := utf16Column("a\ré😀x", 2, 7); got != 4 {
+		t.Errorf("lone CR: %d, want 4", got)
+	}
+	if got := utf16Column("a\r\né😀x", 2, 7); got != 4 {
+		t.Errorf("CRLF: %d, want 4", got)
+	}
+}

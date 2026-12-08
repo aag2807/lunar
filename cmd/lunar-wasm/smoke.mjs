@@ -5,7 +5,7 @@
 // PATH the wasm's Lua is also run, and the examples assert their own
 // results. Run with `make test-wasm`.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, copyFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, copyFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const dist = join(repo, "dist");
 const examples = join(repo, "examples", "features");
+const lunarBin = join(dist, process.platform === "win32" ? "lunar.exe" : "lunar");
 
 await import(pathToFileURL(join(dist, "wasm_exec.js")).href);
 const lunar = await new Promise((resolve, reject) => {
@@ -59,7 +60,7 @@ for (const file of files) {
     let native = null;
     let nativeError = null;
     try {
-      execFileSync(join(dist, "lunar"), ["--target", target, join(dir, "main.lunar"), "-o", join(dir, "main.lua")], { stdio: "pipe" });
+      execFileSync(lunarBin, ["--target", target, join(dir, "main.lunar"), "-o", join(dir, "main.lua")], { stdio: "pipe" });
       native = readFileSync(join(dir, "main.lua"), "utf8");
     } catch (e) {
       nativeError = String(e.stdout || e.message);
@@ -84,7 +85,7 @@ for (const file of files) {
     if (lua) {
       for (const [rel, code] of Object.entries(res.modules)) {
         const out = join(dir, rel);
-        execFileSync("mkdir", ["-p", dirname(out)]);
+        mkdirSync(dirname(out), { recursive: true });
         writeFileSync(out, code);
       }
       writeFileSync(join(dir, "main.lua"), res.lua);
@@ -107,6 +108,26 @@ const hover = lunar.hover("local count: number = 1\nprint(count)\n", 30);
 if (!hover || !hover.text.includes("number")) fail("hover: " + JSON.stringify(hover));
 const items = lunar.complete("local cart = { total = 1 }\nlocal c = ca", 38);
 if (!items.some((i) => i.label === "cart")) fail("complete: " + JSON.stringify(items));
+// Modules: importable, checked, not compiled.
+const withH = lunar.compile('import { h } from "h"\nlocal s: string = h("div")\n', {
+  modules: { "h.lunar": "export function h(tag: string): string\n    return tag\nend\n" },
+});
+if (!withH.ok || Object.keys(withH.modules).length) fail("modules: " + JSON.stringify(withH.diagnostics));
+// Bad input comes back as a diagnostic, not a thrown error or null.
+const usage = lunar.compile(42);
+if (!usage || usage.ok || usage.diagnostics[0].code !== "usage") fail("compile(42): " + JSON.stringify(usage));
+const badOpts = lunar.compile("print(1)", { target: 5 });
+if (!badOpts || badOpts.ok || badOpts.diagnostics[0].code !== "usage") fail("bad options: " + JSON.stringify(badOpts));
+// An unresolved import must not reach for a file system, even a real one.
+const fsCalls = [];
+const prevFs = globalThis.fs;
+globalThis.fs = new Proxy(prevFs, { get: (t, k) => { fsCalls.push(String(k)); return t[k]; } });
+lunar.compile('import { x } from "./other"\nprint(x)\n', {});
+globalThis.fs = prevFs;
+const touched = fsCalls.filter((k) => !["constants", "writeSync", "write"].includes(k));
+if (touched.length) fail("file system touched: " + touched.join(", "));
+// ${#xs} is a length, not a "#!" line.
+if (!lunar.compile("local xs = { 1 }\nlocal s = `${#xs}`\n", {}).ok) fail("template with #");
 
 rmSync(work, { recursive: true, force: true });
 console.log(`${compared} compiles identical to native, ${ran} run under Lua, version ${lunar.version}`);

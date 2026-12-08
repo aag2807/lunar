@@ -49,6 +49,10 @@ type Options struct {
 	// HostModules are built-in modules (lunar/json) the host supplies:
 	// checked but not returned in Modules.
 	HostModules []string `json:"hostModules,omitempty"`
+	// Modules are other scripts the script may import, by path relative
+	// to the root ("ui/h.lunar" is imported as "ui/h"): checked, not
+	// compiled, since the host already runs their Lua.
+	Modules map[string]string `json:"modules,omitempty"`
 }
 
 // Diagnostic is one problem, positioned in UTF-16 columns.
@@ -103,8 +107,10 @@ type Completion struct {
 // Session compiles one script again and again, as it is edited.
 type Session struct {
 	prog *project.Program
-	text string
-	opts Options
+	// text is what prog checked, when it parsed; failed the last text that
+	// did not.
+	text, failed string
+	opts         Options
 }
 
 // Compile checks src and, if it has no errors, generates its Lua. The
@@ -119,9 +125,18 @@ func (s *Session) Compile(src string, opts Options) Result {
 	res.Target = target
 
 	texts := map[string]string{mainPath: src, hostPath: opts.Declarations}
+	for rel, text := range opts.Modules {
+		texts[modulePath(rel)] = text
+	}
 	prog, diags, ok := s.check(src, opts)
 	if ok {
-		s.prog, s.text, s.opts = prog, src, opts
+		s.prog, s.opts, s.failed = prog, opts, ""
+		s.text = ""
+		for _, m := range prog.Modules {
+			if m.Path == mainPath && !m.Broken {
+				s.text = src
+			}
+		}
 		if !diags.HasErrors() {
 			outs, emitDiags := prog.Emit()
 			diags = append(diags, emitDiags...)
@@ -153,7 +168,11 @@ func (s *Session) Compile(src string, opts Options) Result {
 // not even be opened (a bad target), with the reason in diags.
 func (s *Session) check(src string, opts Options) (*project.Program, diag.List, bool) {
 	sourceMap := true
-	overlay := map[string]string{MainFile: src}
+	overlay := map[string]string{}
+	for rel, text := range opts.Modules {
+		overlay[modulePath(rel)] = text
+	}
+	overlay[MainFile] = src
 	if strings.TrimSpace(opts.Declarations) != "" {
 		overlay[HostFile] = opts.Declarations
 	}
@@ -168,9 +187,14 @@ func (s *Session) check(src string, opts Options) (*project.Program, diag.List, 
 	return prog, checkDiags, true
 }
 
-// Hover describes the symbol at a UTF-16 offset of src.
+// Hover describes the symbol at a UTF-16 offset of src. It answers only
+// about src itself: while src does not parse there is nothing to say, as an
+// older text's index would describe whatever stood at that offset before.
 func (s *Session) Hover(src string, offset int) (Hover, bool) {
 	s.refresh(src)
+	if s.text != src {
+		return Hover{}, false
+	}
 	info, ok := lsp.HoverAt(s.prog, mainPath, byteOffset(src, offset))
 	if !ok {
 		return Hover{}, false
@@ -192,22 +216,26 @@ func (s *Session) Complete(src string, offset int) []Completion {
 	return out
 }
 
-// refresh checks src again when it is not the text last checked and it
-// parses, so hover answers about what is on screen.
+// refresh checks src again when it is not the text last checked, keeping
+// the check if src parses, so hover answers about what is on screen. A
+// text that does not parse is remembered too, so it is not checked again
+// on every hover.
 func (s *Session) refresh(src string) {
-	if s.prog != nil && s.text == src {
+	if s.text == src || s.failed == src {
 		return
 	}
 	if prog, _, ok := s.check(src, s.opts); ok {
 		for _, m := range prog.Modules {
 			if m.Path == mainPath && !m.Broken {
 				s.prog, s.text = prog, src
+				return
 			}
 		}
 		if s.prog == nil {
-			s.prog, s.text = prog, src
+			s.prog = prog // completion can still repair from it
 		}
 	}
+	s.failed = src
 }
 
 // stripMapComment undoes what the project adds to Lua when it writes a
@@ -276,24 +304,46 @@ func convert(d diag.Diagnostic, texts map[string]string) Diagnostic {
 }
 
 // utf16Column turns a 1-based byte column on a 1-based line into a 1-based
-// UTF-16 column.
+// UTF-16 column. Lines end as the lexer ends them: "\n", "\r\n" or a lone
+// "\r".
 func utf16Column(text string, line, col int) int {
 	if line < 1 || col < 1 {
 		return col
 	}
 	start := 0
 	for l := 1; l < line; l++ {
-		nl := strings.IndexByte(text[start:], '\n')
-		if nl < 0 {
+		next := strings.IndexAny(text[start:], "\r\n")
+		if next < 0 {
 			return col
 		}
-		start += nl + 1
+		start += next + 1
+		if text[start-1] == '\r' && start < len(text) && text[start] == '\n' {
+			start++
+		}
 	}
 	end := start + col - 1
 	if end > len(text) {
 		end = len(text)
 	}
 	return utf16Len(text[start:end]) + 1
+}
+
+// modulePath is where Options.Modules puts a script: under Root, with a
+// .lunar extension.
+func modulePath(rel string) string {
+	rel = strings.TrimPrefix(filepath.ToSlash(rel), "/")
+	if !strings.HasSuffix(rel, ".lunar") {
+		rel += ".lunar"
+	}
+	return filepath.Clean(Root + "/" + rel)
+}
+
+// InternalError is the Result of a compile that could not run: the options
+// did not decode, or the compiler panicked.
+func InternalError(code, message string) Result {
+	return Result{Modules: map[string]string{}, LineMap: []int{}, Version: version.Version,
+		Diagnostics: []Diagnostic{{File: "main.lunar", Line: 1, Column: 1, EndLine: 1, EndColumn: 2,
+			Severity: "error", Code: code, Message: message}}}
 }
 
 // byteOffset turns a UTF-16 offset into a byte offset of text.

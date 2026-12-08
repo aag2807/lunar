@@ -5,7 +5,7 @@
 // with Go's wasm_exec.js, and it defines a global `lunar`:
 //
 //	lunar.version                         // "2.2.0"
-//	lunar.compile(src, {target, declarations, hostModules})
+//	lunar.compile(src, {target, declarations, hostModules, modules})
 //	    // -> {ok, lua, lineMap, sourceMap, modules, diagnostics, ms, version, target}
 //	lunar.hover(src, offset)              // -> {text, start, end} or null
 //	lunar.complete(src, offset)           // -> [{label, kind, detail}]
@@ -34,15 +34,17 @@ func main() {
 		}
 		return jsJSON.Call("parse", string(data))
 	}
-	// guard turns a Go panic into a thrown JavaScript Error, so a compiler
-	// bug fails one call instead of killing the module.
-	guard := func(fn func(args []js.Value) any) js.Func {
+	// guard recovers a Go panic, so a compiler bug fails one call instead
+	// of killing the module: the error is logged to the console and the
+	// call returns what onPanic gives (an error Result for compile, null
+	// for hover, [] for complete).
+	guard := func(onPanic func(msg string) any, fn func(args []js.Value) any) js.Func {
 		return js.FuncOf(func(this js.Value, args []js.Value) (result any) {
 			defer func() {
 				if r := recover(); r != nil {
-					result = js.Global().Get("Error").New("lunar: internal error: " + jsString(r))
-					js.Global().Get("console").Call("error", result)
-					result = js.Null()
+					msg := "lunar: internal error: " + jsString(r)
+					js.Global().Get("console").Call("error", msg)
+					result = onPanic(msg)
 				}
 			}()
 			return fn(args)
@@ -63,21 +65,28 @@ func main() {
 
 	api := js.Global().Get("Object").New()
 	api.Set("version", version.Version)
-	api.Set("compile", guard(func(args []js.Value) any {
+	api.Set("compile", guard(func(msg string) any {
+		return toJS(playground.InternalError("internal", msg))
+	}, func(args []js.Value) any {
+		if len(args) == 0 || args[0].Type() != js.TypeString {
+			return toJS(playground.InternalError("usage", "compile(source, options): source must be a string"))
+		}
 		var opts playground.Options
 		if len(args) > 1 && args[1].Type() == js.TypeObject {
-			_ = json.Unmarshal([]byte(jsJSON.Call("stringify", args[1]).String()), &opts)
+			if err := json.Unmarshal([]byte(jsJSON.Call("stringify", args[1]).String()), &opts); err != nil {
+				return toJS(playground.InternalError("usage", "compile options: "+err.Error()))
+			}
 		}
-		return toJS(session.Compile(str(args, 0), opts))
+		return toJS(session.Compile(args[0].String(), opts))
 	}))
-	api.Set("hover", guard(func(args []js.Value) any {
+	api.Set("hover", guard(func(string) any { return js.Null() }, func(args []js.Value) any {
 		h, ok := session.Hover(str(args, 0), num(args, 1))
 		if !ok {
 			return js.Null()
 		}
 		return toJS(h)
 	}))
-	api.Set("complete", guard(func(args []js.Value) any {
+	api.Set("complete", guard(func(string) any { return toJS([]any{}) }, func(args []js.Value) any {
 		return toJS(session.Complete(str(args, 0), num(args, 1)))
 	}))
 	js.Global().Set("lunar", api)

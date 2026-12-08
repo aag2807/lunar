@@ -503,7 +503,7 @@ func (p *Parser) parseTemplateLiteral() ast.Expression {
 			// the file (it was lexed on its own, from line 1 of no file),
 			// so errors, hover and rename point inside the template.
 			exprStr := raw[exprStart:i]
-			exprLexer := lexer.NewFile(token.File, exprStr)
+			exprLexer := lexer.NewFragment(token.File, exprStr)
 			exprParser := New(exprLexer)
 			expr := exprParser.parseExpression(LOWEST)
 			line, col := token.Line, token.Column+1 // just past the backtick

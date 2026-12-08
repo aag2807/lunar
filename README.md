@@ -255,17 +255,25 @@ end
 
 The compiler also builds to WebAssembly (`make wasm`: `dist/lunar.wasm`,
 about 2.3 MB gzipped, plus Go's `dist/wasm_exec.js`). It compiles in memory
-and touches no file system:
+and touches no file system. It defines a global `lunar`:
 
 ```js
 // after <script src="wasm_exec.js">
 globalThis.__lunarReady = (lunar) => {
-  const out = lunar.compile(source, { target: "lua54" });
+  lunar.version;    // "2.2.0"
+  const out = lunar.compile(source, {
+    target: "lua54",                                       // default lua53, as for the CLI
+    declarations: "declare function log(s: string): void", // host globals
+    modules: { "ui/h.lunar": "export function h() end" },  // importable, checked, not compiled
+    hostModules: ["lunar/json"],                           // built-ins the host supplies
+  });
   out.ok;           // no errors, Lua generated
-  out.lua;          // the same Lua the CLI writes
+  out.lua;          // the Lua the CLI writes (without --source-map)
   out.lineMap;      // Lunar line for each Lua line (0 if none)
   out.diagnostics;  // [{file, line, column, endLine, endColumn, severity, code, message}]
   out.modules;      // runtime modules the script needs: {"lunar/json.lua": "..."}
+  out.sourceMap;    // v3 source map, JSON
+  out.ms;           // check + codegen time
 
   lunar.hover(source, offset);     // {text, start, end} or null
   lunar.complete(source, offset);  // [{label, kind, detail}]
@@ -276,7 +284,9 @@ WebAssembly.instantiateStreaming(fetch("lunar.wasm"), go.importObject)
 ```
 
 Host globals are declared with `declarations` (declaration source, checked
-as `host.d.lunar`). Offsets and columns are JavaScript string indices
+as `host.d.lunar`). Bad arguments and internal errors come back as a
+result with an error diagnostic (`usage`, `internal`), never as a throw.
+Offsets and columns are JavaScript string indices
 (UTF-16 units), lines count from 1. `make test-wasm` compiles every example
 through the WebAssembly build and requires the native compiler's Lua byte
 for byte.

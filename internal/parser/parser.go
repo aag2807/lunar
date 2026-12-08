@@ -507,10 +507,18 @@ func (p *Parser) parseTemplateLiteral() ast.Expression {
 			exprParser := New(exprLexer)
 			expr := exprParser.parseExpression(LOWEST)
 			line, col := token.Line, token.Column+1 // just past the backtick
-			for _, ch := range []byte(raw[:exprStart]) {
-				if ch == '\n' {
+			// Lines end as the lexer ends them: "\n", "\r\n" or a lone "\r".
+			before := raw[:exprStart]
+			for k := 0; k < len(before); k++ {
+				switch before[k] {
+				case '\r':
+					if k+1 < len(before) && before[k+1] == '\n' {
+						k++
+					}
 					line, col = line+1, 1
-				} else {
+				case '\n':
+					line, col = line+1, 1
+				default:
 					col++
 				}
 			}

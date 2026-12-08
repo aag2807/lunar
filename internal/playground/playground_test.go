@@ -198,3 +198,37 @@ func TestColumnsAfterCarriageReturnOnlyLines(t *testing.T) {
 		t.Errorf("CRLF: %d, want 4", got)
 	}
 }
+
+func TestModuleMayNotReplaceTheScript(t *testing.T) {
+	var s Session
+	for _, name := range []string{"main", "main.lunar", "host.d.lunar", "x.d.lunar", "../escape"} {
+		res := s.Compile("print(1)\n", Options{Modules: map[string]string{name: "local x = 1\n"}})
+		if res.OK || len(res.Diagnostics) == 0 || res.Diagnostics[0].Code != "usage" {
+			t.Errorf("module %q accepted: %+v", name, res.Diagnostics)
+		}
+	}
+}
+
+func TestCompleteOnAFreshSessionSeesGlobals(t *testing.T) {
+	var s Session
+	found := false
+	for _, it := range s.Complete("", 0) {
+		if it.Label == "print" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("print not offered on a fresh session")
+	}
+}
+
+func TestTemplatePositionAfterLoneCR(t *testing.T) {
+	var s Session
+	res := s.Compile("local n = 1\rlocal s = `a\rb ${m}`\r", Options{})
+	if len(res.Diagnostics) == 0 {
+		t.Fatal("no diagnostics")
+	}
+	if d := res.Diagnostics[0]; d.Line != 3 || d.Column != 5 {
+		t.Errorf("at %d:%d, want 3:5", d.Line, d.Column)
+	}
+}

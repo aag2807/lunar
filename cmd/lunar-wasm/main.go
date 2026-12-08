@@ -72,9 +72,15 @@ func main() {
 			return toJS(playground.InternalError("usage", "compile(source, options): source must be a string"))
 		}
 		var opts playground.Options
-		if len(args) > 1 && args[1].Type() == js.TypeObject {
-			if err := json.Unmarshal([]byte(jsJSON.Call("stringify", args[1]).String()), &opts); err != nil {
-				return toJS(playground.InternalError("usage", "compile options: "+err.Error()))
+		if len(args) > 1 {
+			switch args[1].Type() {
+			case js.TypeObject:
+				if err := json.Unmarshal([]byte(jsJSON.Call("stringify", args[1]).String()), &opts); err != nil {
+					return toJS(playground.InternalError("usage", "compile options: "+err.Error()))
+				}
+			case js.TypeUndefined, js.TypeNull:
+			default:
+				return toJS(playground.InternalError("usage", "compile(source, options): options must be an object"))
 			}
 		}
 		return toJS(session.Compile(args[0].String(), opts))

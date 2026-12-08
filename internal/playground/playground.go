@@ -50,8 +50,8 @@ type Options struct {
 	// checked but not returned in Modules.
 	HostModules []string `json:"hostModules,omitempty"`
 	// Modules are other scripts the script may import, by path relative
-	// to the root ("ui/h.lunar" is imported as "ui/h"): checked, not
-	// compiled, since the host already runs their Lua.
+	// to the root ("ui/h.lunar" is imported as "ui/h"): checked when
+	// imported, never compiled, since the host already runs their Lua.
 	Modules map[string]string `json:"modules,omitempty"`
 }
 
@@ -124,10 +124,14 @@ func (s *Session) Compile(src string, opts Options) Result {
 	}
 	res.Target = target
 
-	texts := map[string]string{mainPath: src, hostPath: opts.Declarations}
+	if msg := checkModules(opts.Modules); msg != "" {
+		return InternalError("usage", msg)
+	}
+	texts := map[string]string{}
 	for rel, text := range opts.Modules {
 		texts[modulePath(rel)] = text
 	}
+	texts[mainPath], texts[hostPath] = src, opts.Declarations
 	prog, diags, ok := s.check(src, opts)
 	if ok {
 		s.prog, s.opts, s.failed = prog, opts, ""
@@ -221,7 +225,7 @@ func (s *Session) Complete(src string, offset int) []Completion {
 // text that does not parse is remembered too, so it is not checked again
 // on every hover.
 func (s *Session) refresh(src string) {
-	if s.text == src || s.failed == src {
+	if s.prog != nil && (s.text == src || s.failed == src) {
 		return
 	}
 	if prog, _, ok := s.check(src, s.opts); ok {
@@ -338,10 +342,29 @@ func modulePath(rel string) string {
 	return filepath.Clean(Root + "/" + rel)
 }
 
+// checkModules says what is wrong with Options.Modules' paths, or "": a
+// module may not leave the root, be a declaration file, or take the place
+// of the script or the host's declarations.
+func checkModules(modules map[string]string) string {
+	for rel := range modules {
+		path := modulePath(rel)
+		inside, err := filepath.Rel(filepath.Clean(Root), path)
+		switch {
+		case err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)):
+			return "module '" + rel + "' is outside the playground root"
+		case strings.HasSuffix(path, ".d.lunar"):
+			return "module '" + rel + "' is a declaration file; pass declarations instead"
+		case path == mainPath || path == filepath.Clean(Root+"/host.lunar") || path == hostPath:
+			return "module '" + rel + "' would replace the script or the host declarations"
+		}
+	}
+	return ""
+}
+
 // InternalError is the Result of a compile that could not run: the options
 // did not decode, or the compiler panicked.
 func InternalError(code, message string) Result {
-	return Result{Modules: map[string]string{}, LineMap: []int{}, Version: version.Version,
+	return Result{Modules: map[string]string{}, LineMap: []int{}, Version: version.Version, Target: "lua53",
 		Diagnostics: []Diagnostic{{File: "main.lunar", Line: 1, Column: 1, EndLine: 1, EndColumn: 2,
 			Severity: "error", Code: code, Message: message}}}
 }

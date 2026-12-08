@@ -16,6 +16,17 @@ const examples = join(repo, "examples", "features");
 const lunarBin = join(dist, process.platform === "win32" ? "lunar.exe" : "lunar");
 
 await import(pathToFileURL(join(dist, "wasm_exec.js")).href);
+// Go's runtime takes globalThis.fs once, at start: a recording proxy goes in
+// now, and records only while `watchFs` is set, around one compile below.
+const fsCalls = [];
+let watchFs = false;
+const realFs = globalThis.fs;
+globalThis.fs = new Proxy(realFs, {
+  get: (t, k) => {
+    if (watchFs) fsCalls.push(String(k));
+    return t[k];
+  },
+});
 const lunar = await new Promise((resolve, reject) => {
   globalThis.__lunarReady = resolve;
   const go = new globalThis.Go();
@@ -119,15 +130,18 @@ if (!usage || usage.ok || usage.diagnostics[0].code !== "usage") fail("compile(4
 const badOpts = lunar.compile("print(1)", { target: 5 });
 if (!badOpts || badOpts.ok || badOpts.diagnostics[0].code !== "usage") fail("bad options: " + JSON.stringify(badOpts));
 // An unresolved import must not reach for a file system, even a real one.
-const fsCalls = [];
-const prevFs = globalThis.fs;
-globalThis.fs = new Proxy(prevFs, { get: (t, k) => { fsCalls.push(String(k)); return t[k]; } });
+watchFs = true;
 lunar.compile('import { x } from "./other"\nprint(x)\n', {});
-globalThis.fs = prevFs;
+watchFs = false;
 const touched = fsCalls.filter((k) => !["constants", "writeSync", "write"].includes(k));
 if (touched.length) fail("file system touched: " + touched.join(", "));
 // ${#xs} is a length, not a "#!" line.
 if (!lunar.compile("local xs = { 1 }\nlocal s = `${#xs}`\n", {}).ok) fail("template with #");
+// A module may not stand in for the script or the host declarations.
+const clash = lunar.compile("print(1)\n", { modules: { main: "x" } });
+if (clash.ok || clash.diagnostics[0].code !== "usage") fail("module named main: " + JSON.stringify(clash.diagnostics));
+const notObject = lunar.compile("print(1)\n", "lua54");
+if (notObject.ok || notObject.diagnostics[0].code !== "usage") fail("string options: " + JSON.stringify(notObject.diagnostics));
 
 rmSync(work, { recursive: true, force: true });
 console.log(`${compared} compiles identical to native, ${ran} run under Lua, version ${lunar.version}`);

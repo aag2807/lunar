@@ -277,6 +277,7 @@ globalThis.__lunarReady = (lunar) => {
 
   lunar.hover(source, offset);     // {text, start, end} or null
   lunar.complete(source, offset);  // [{label, kind, detail}]
+  lunar.signature(source, offset); // {label, params, active} or null: the call being typed
 };
 const go = new Go();
 WebAssembly.instantiateStreaming(fetch("lunar.wasm"), go.importObject)

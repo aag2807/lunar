@@ -119,6 +119,10 @@ const hover = lunar.hover("local count: number = 1\nprint(count)\n", 30);
 if (!hover || !hover.text.includes("number")) fail("hover: " + JSON.stringify(hover));
 const items = lunar.complete("local cart = { total = 1 }\nlocal c = ca", 38);
 if (!items.some((i) => i.label === "cart")) fail("complete: " + JSON.stringify(items));
+const callSrc = "function pair(a: number, b: string): string\n    return b\nend\npair(1, ";
+const sig = lunar.signature(callSrc, callSrc.length);
+if (!sig || !sig.label.includes("pair(") || sig.active !== 1 || sig.params[1] !== "b: string") fail("signature: " + JSON.stringify(sig));
+if (lunar.signature("local x = 1", 11) !== null) fail("signature outside a call should be null");
 // Modules: importable, checked, not compiled.
 const withH = lunar.compile('import { h } from "h"\nlocal s: string = h("div")\n', {
   modules: { "h.lunar": "export function h(tag: string): string\n    return tag\nend\n" },

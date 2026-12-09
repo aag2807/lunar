@@ -9,6 +9,7 @@
 //	    // -> {ok, lua, lineMap, sourceMap, modules, diagnostics, ms, version, target}
 //	lunar.hover(src, offset)              // -> {text, start, end} or null
 //	lunar.complete(src, offset)           // -> [{label, kind, detail}]
+//	lunar.signature(src, offset)          // -> {label, params, active} or null
 //
 // Offsets and columns are JavaScript string indices (UTF-16 units); lines
 // count from 1. Nothing touches a file system: the script is compiled in
@@ -37,7 +38,7 @@ func main() {
 	// guard recovers a Go panic, so a compiler bug fails one call instead
 	// of killing the module: the error is logged to the console and the
 	// call returns what onPanic gives (an error Result for compile, null
-	// for hover, [] for complete).
+	// for hover and signature, [] for complete).
 	guard := func(onPanic func(msg string) any, fn func(args []js.Value) any) js.Func {
 		return js.FuncOf(func(this js.Value, args []js.Value) (result any) {
 			defer func() {
@@ -94,6 +95,13 @@ func main() {
 	}))
 	api.Set("complete", guard(func(string) any { return toJS([]any{}) }, func(args []js.Value) any {
 		return toJS(session.Complete(str(args, 0), num(args, 1)))
+	}))
+	api.Set("signature", guard(func(string) any { return js.Null() }, func(args []js.Value) any {
+		sig, ok := session.Signature(str(args, 0), num(args, 1))
+		if !ok {
+			return js.Null()
+		}
+		return toJS(sig)
 	}))
 	js.Global().Set("lunar", api)
 

@@ -583,6 +583,12 @@ func stringAt(text string, offset int) (int, bool) {
 // callAt finds the call whose parentheses offset is inside: the function
 // called, its name as written, and which argument offset is in.
 func (s *Server) callAt(path, text string, offset int) (*types.FunctionType, string, int) {
+	return callWith(path, text, offset, func(open int) *types.Index { return s.repairedIndex(path, open, offset) })
+}
+
+// callWith is callAt for any source of an index: indexAt gets the offset
+// of the call's '(' and returns the index to resolve the callee in.
+func callWith(path, text string, offset int, indexAt func(open int) *types.Index) (*types.FunctionType, string, int) {
 	if offset > len(text) {
 		offset = len(text)
 	}
@@ -632,7 +638,7 @@ scan:
 			}
 		}
 	}
-	ix := s.repairedIndex(path, open, offset)
+	ix := indexAt(open)
 	chain := chainBefore(text, nameEnd)
 	method := nameEnd > 0 && len(chain) > 1 && strings.HasSuffix(strings.TrimRight(text[:nameEnd], " \t"), chain[len(chain)-1]) &&
 		nameEnd-len(chain[len(chain)-1])-1 >= 0 && text[nameEnd-len(chain[len(chain)-1])-1] == ':'
@@ -684,7 +690,12 @@ scan:
 	if fn == nil {
 		return nil, "", 0
 	}
-	return fn, strings.Join(chain, "."), active
+	name := strings.Join(chain, ".")
+	if method {
+		// cart:add( reads as written, not cart.add(
+		name = strings.Join(chain[:len(chain)-1], ".") + ":" + chain[len(chain)-1]
+	}
+	return fn, name, active
 }
 
 // maskStringsAndComments is text with the inside of every string and

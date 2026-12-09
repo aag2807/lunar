@@ -7,7 +7,8 @@
 - The compiler as WebAssembly, for browsers and other JavaScript hosts:
   `make wasm` builds `dist/lunar.wasm` (with Go's `wasm_exec.js`), which
   defines a global `lunar` with `compile(src, {target, declarations,
-  modules, hostModules})`, `hover(src, offset)` and `complete(src, offset)`. It
+  modules, hostModules})`, `hover(src, offset)`, `complete(src, offset)` and
+  `signature(src, offset)` (the parameters of the call being typed). It
   compiles in memory, with no file system, and gives the native compiler's
   Lua byte for byte; `make test-wasm` (and a CI job) checks every example
   that way and runs the result under Lua 5.3 and 5.4. Positions are
@@ -17,6 +18,8 @@
 
 ### Fixed
 
+- Signature help labels a method call as written: `cart:add(` shows
+  `cart:add(...)`, where it showed `cart.add(...)`.
 - `${#xs}` in a template string was refused ("no prefix parse function"):
   the expression was lexed as a chunk, whose first line may be a `#!` line.
 - `GOOS=js` and `GOOS=wasip1` builds failed on the output-folder lock

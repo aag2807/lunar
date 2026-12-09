@@ -104,6 +104,14 @@ type Completion struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// Signature is the call the cursor is in: the callee's signature, its
+// parameters as written in Label, and the index of the one being typed.
+type Signature struct {
+	Label  string   `json:"label"`
+	Params []string `json:"params"`
+	Active int      `json:"active"`
+}
+
 // Session compiles one script again and again, as it is edited.
 type Session struct {
 	prog *project.Program
@@ -220,6 +228,22 @@ func (s *Session) Complete(src string, offset int) []Completion {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].Kind) < rank(out[j].Kind) })
 	return out
+}
+
+// Signature describes the call whose arguments hold a UTF-16 offset of src.
+func (s *Session) Signature(src string, offset int) (Signature, bool) {
+	if s.prog == nil {
+		s.refresh(src)
+	}
+	info, ok := lsp.SignatureAt(s.prog, mainPath, src, byteOffset(src, offset))
+	if !ok {
+		return Signature{}, false
+	}
+	params := info.Params
+	if params == nil {
+		params = []string{}
+	}
+	return Signature{Label: info.Label, Params: params, Active: info.Active}, true
 }
 
 // refresh checks src again when it is not the text last checked, keeping

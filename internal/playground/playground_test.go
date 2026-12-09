@@ -313,3 +313,36 @@ func TestTemplateEdgeCases(t *testing.T) {
 		t.Errorf("after \\${: %+v", res.Diagnostics)
 	}
 }
+
+func TestSignatureWhileTypingACall(t *testing.T) {
+	var s Session
+	base := "class Cart\n    add(price: number, label: string): void\n    end\nend\nlocal cart: Cart = Cart()\nfunction pair(a: number, b: string): string\n    return b\nend\n"
+	s.Compile(base, Options{})
+	cases := []struct {
+		typing, label, param string
+		active               int
+	}{
+		{base + "pair(", "pair(", "a: number", 0},
+		{base + "pair(1, ", "pair(", "b: string", 1},
+		{base + "cart:add(2, ", "cart:add(", "label: string", 1},
+		{base + "pair(1, \"x, y", "pair(", "b: string", 1},
+	}
+	for _, tc := range cases {
+		sig, ok := s.Signature(tc.typing, len(tc.typing))
+		if !ok || !strings.Contains(sig.Label, tc.label) || sig.Active != tc.active || len(sig.Params) <= sig.Active || sig.Params[sig.Active] != tc.param {
+			t.Errorf("%q: signature = %+v, %v; want %q active %d (%s)", tc.typing[len(base):], sig, ok, tc.label, tc.active, tc.param)
+			continue
+		}
+		if !strings.Contains(sig.Label, sig.Params[sig.Active]) {
+			t.Errorf("%q: label %q does not contain its parameter %q", tc.typing[len(base):], sig.Label, sig.Params[sig.Active])
+		}
+	}
+	if sig, ok := s.Signature(base+"local x = 1", len(base)+11); ok {
+		t.Errorf("outside a call: %+v", sig)
+	}
+	// astral characters before the call: offsets are UTF-16
+	emoji := base + "local e = \"😀\"\npair(1, "
+	if sig, ok := s.Signature(emoji, utf16Len(emoji)); !ok || sig.Active != 1 {
+		t.Errorf("after an emoji: %+v, %v", sig, ok)
+	}
+}

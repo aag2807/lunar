@@ -85,3 +85,57 @@ func CompleteAt(prog *project.Program, path, text string, offset int) []Completi
 	}
 	return completeWith(ix, path, text, offset)
 }
+
+// SignatureInfo is the call SignatureAt found: the callee's signature,
+// its parameters as they appear in Label, and the one being typed.
+type SignatureInfo struct {
+	Label  string
+	Params []string
+	Active int
+}
+
+// SignatureAt finds the call whose argument list holds offset in text, the
+// current text of path, as the server's signature help does. prog is the
+// last check; when text has changed since, the lines being typed are
+// blanked and checked again to resolve the callee.
+func SignatureAt(prog *project.Program, path, text string, offset int) (SignatureInfo, bool) {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(text) {
+		offset = len(text)
+	}
+	indexAt := func(open int) *types.Index {
+		if prog == nil {
+			return nil
+		}
+		var m *project.Module
+		for _, mod := range prog.Modules {
+			if mod.Path == path {
+				m = mod
+				break
+			}
+		}
+		if m != nil && !m.Broken && m.Source == text {
+			return m.Index
+		}
+		if prog.Has(path) {
+			if ix := repairIndex(prog, path, text, open, offset); ix != nil {
+				return ix
+			}
+		}
+		if m != nil {
+			return m.Index
+		}
+		return nil
+	}
+	fn, name, active := callWith(path, text, offset, indexAt)
+	if fn == nil {
+		return SignatureInfo{}, false
+	}
+	params := paramLabels(fn)
+	if active >= len(params) && len(params) > 0 {
+		active = len(params) - 1
+	}
+	return SignatureInfo{Label: asyncPrefix(fn) + signature(name, fn), Params: params, Active: active}, true
+}

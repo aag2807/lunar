@@ -57,8 +57,8 @@ const fail = (msg) => {
 const files = readdirSync(examples).filter((f) => f.endsWith(".lunar")).sort();
 for (const file of files) {
   const src = readFileSync(join(examples, file), "utf8");
-  // A single in-memory script cannot import its sibling files.
-  if (/from\s+["']\.\.?\//.test(src)) {
+  // A single in-memory script cannot import or require its sibling files.
+  if (/from\s+["']\.\.?\//.test(src) || /require\s*\(?\s*["']mod\./.test(src)) {
     console.log(`skip ${file} (imports a sibling file)`);
     continue;
   }
@@ -128,6 +128,13 @@ const withH = lunar.compile('import { h } from "h"\nlocal s: string = h("div")\n
   modules: { "h.lunar": "export function h(tag: string): string\n    return tag\nend\n" },
 });
 if (!withH.ok || Object.keys(withH.modules).length) fail("modules: " + JSON.stringify(withH.diagnostics));
+// A required module that returns a class: the class is a checked type.
+const thing = { "data/thing.lunar": "class Thing\n    size: number = 1\nend\n\nreturn Thing\n" };
+const reqSrc = 'local Thing = require("data.thing")\nclass Holder\n    take(t: Thing): number\n        return t.size\n    end\nend\n';
+const required = lunar.compile(reqSrc, { modules: thing });
+if (!required.ok) fail("required class: " + JSON.stringify(required.diagnostics));
+const misused = lunar.compile(reqSrc + "local n = Holder():take(\"x\")\n", { modules: thing });
+if (misused.ok || !misused.diagnostics.some((d) => d.message.includes("Thing"))) fail("required class misuse: " + JSON.stringify(misused.diagnostics));
 // Bad input comes back as a diagnostic, not a thrown error or null.
 const usage = lunar.compile(42);
 if (!usage || usage.ok || usage.diagnostics[0].code !== "usage") fail("compile(42): " + JSON.stringify(usage));

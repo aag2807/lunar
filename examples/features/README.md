@@ -11,4 +11,5 @@ for f in examples/features/*.lunar; do
 done
 ```
 
-`mod/math_utils.lunar` is imported by `17_modules.lunar`; compile it too.
+`mod/math_utils.lunar` is imported by `17_modules.lunar`, and
+`mod/weapon.lunar` required by `29_required_class.lunar`; compile them too.

@@ -77,7 +77,9 @@ unsupported.
 - Template strings (`` `Hello, ${name}!` ``)
 - Bitwise operators `& | ~ << >>`; `^` is exponentiation, as in Lua
 - `import { a } from "./mod"` / `export function` (exports stay out of the
-  global environment), `namespace`
+  global environment), `namespace`; a module that returns a class, loaded
+  with `local Thing = require("data.thing")`, names the class as a type
+  everywhere in the file, checked
 - Decorators on functions, methods, classes (exported ones too) and class
   fields, checked against what they decorate. A field decorator runs once,
   when the class is defined, and is given what types no longer say at run

@@ -1,0 +1,17 @@
+-- A module that is its class: require("mod.weapon") returns Weapon.
+class Weapon
+    name: string
+    damage: number = 2
+    static made: number = 0
+
+    constructor(name: string)
+        self.name = name
+        Weapon.made = Weapon.made + 1
+    end
+
+    hit(times: number): number
+        return self.damage * times
+    end
+end
+
+return Weapon

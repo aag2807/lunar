@@ -1,0 +1,43 @@
+local Holster
+
+local Weapon = require("mod.weapon")
+
+Holster = {}
+Holster.__index = Holster
+
+function Holster.__init(self)
+    self.held = nil
+end
+function Holster.new(...)
+    local self = setmetatable({}, Holster)
+    Holster.__init(self, ...)
+    return self
+end
+
+function Holster:draw(w)
+    self.held = w
+    return w
+end
+
+function Holster:damage(times)
+    local w = self.held
+    if w then
+        return w:hit(times)
+    end
+    return 0
+end
+
+
+local holster = Holster.new()
+
+local pistol = holster:draw(Weapon.new("pistol"))
+
+local W = require("mod.weapon")
+
+local rack = {W.new("rifle"), pistol}
+
+print(holster:damage(3), # rack, Weapon.made)
+
+assert(pistol.name == "pistol" and holster:damage(3) == 6)
+
+assert(# rack == 2 and rack[1].name == "rifle" and Weapon.made == 2)

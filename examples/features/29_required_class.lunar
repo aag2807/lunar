@@ -1,0 +1,33 @@
+-- A module that returns its class, loaded with require: the local names
+-- the class as a type everywhere in this file, class members included.
+local Weapon = require("mod.weapon")
+
+class Holster
+    held: Weapon? = nil
+
+    draw(w: Weapon): Weapon
+        self.held = w
+        return w
+    end
+
+    damage(times: number): number
+        local w = self.held
+        if w then
+            return w:hit(times)
+        end
+        return 0
+    end
+end
+
+local holster = Holster()
+local pistol = holster:draw(Weapon("pistol"))
+
+-- Under another name, the same class.
+local W = require("mod.weapon")
+local rack: W[] = { W.new("rifle"), pistol }
+
+print(holster:damage(3), #rack, Weapon.made)
+
+-- Checked results: a wrong answer fails the run, not just a crash.
+assert(pistol.name == "pistol" and holster:damage(3) == 6)
+assert(#rack == 2 and rack[1].name == "rifle" and Weapon.made == 2)

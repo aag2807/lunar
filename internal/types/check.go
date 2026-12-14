@@ -356,6 +356,14 @@ type Checker struct {
 	// import is unresolved. boundImports are those pass zero has bound.
 	importResolver ImportResolver
 	boundImports   map[*ast.ImportStatement]bool
+	// requireResolver finds the module a require("name") loads;
+	// requiredLocals are the top-level locals holding a required class,
+	// bound as type names before pass zero, with their symbols.
+	requireResolver RequireResolver
+	requiredLocals  map[*ast.VariableDeclaration]*Symbol
+	// classAliases are the names other than its own that hold a class
+	// (local W = require("data.thing")), so W.new() is the class's.
+	classAliases map[string]*ClassType
 
 	// index records definitions and their uses for editors; scopeEnd is
 	// where the function body being checked ends (-1 at the top level).
@@ -413,6 +421,11 @@ type ModuleInfo struct {
 	// Broken is set when the module does not parse: its own syntax errors
 	// are reported, and what it would export is taken as 'any' here.
 	Broken bool
+	// Returns is the type of what the module's chunk returns, for a
+	// require of it; ReturnSym is where that value is defined, when it is
+	// a name (return Thing).
+	Returns   Type
+	ReturnSym *Symbol
 }
 
 // ImportResolver returns the module an import statement names, or an error
@@ -572,6 +585,8 @@ func (c *Checker) Check(statements []ast.Statement) []*TypeError {
 			c.bindImport(imp)
 		}
 	}
+	// A class a top-level local requires is named like an imported one.
+	c.bindRequiredClasses(statements)
 
 	// Pass zero: publish every interface, class and enum name, so a
 	// declaration can refer to itself or to one further down.
@@ -3292,6 +3307,10 @@ func (c *Checker) checkVariableDeclaration(node *ast.VariableDeclaration) {
 			if declaredTypes[i] == nil {
 				c.env.MarkInferred(name.Value)
 			}
+		}
+		if sym := c.requiredLocals[node]; sym != nil {
+			c.defineRequiredLocal(name.Token, sym)
+			continue
 		}
 		c.define(name.Token, SymVariable, finalType)
 	}
@@ -6468,6 +6487,9 @@ func (c *Checker) checkInfixExpression(node *ast.InfixExpression) Type {
 
 // checkCallExpression checks a function call
 func (c *Checker) checkCallExpression(node *ast.CallExpression) Type {
+	if t, ok := c.checkRequireCall(node); ok {
+		return t
+	}
 	c.checkSchemaOf(node)
 	c.callee = node.Function
 	funcType := c.checkExpression(node.Function)
@@ -7110,7 +7132,8 @@ func (c *Checker) checkDotExpression(node *ast.DotExpression) Type {
 		viaClassName := false
 		switch left := node.Left.(type) {
 		case *ast.Identifier:
-			viaClassName = left.Value == typ.Name
+			// local W = require("data.thing"): W is Thing itself.
+			viaClassName = left.Value == typ.Name || c.classAliases[left.Value] == typ
 		case *ast.DotExpression:
 			if right, ok := left.Right.(*ast.Identifier); ok {
 				viaClassName = right.Value == typ.Name

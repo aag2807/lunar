@@ -433,6 +433,42 @@ An imported name that the module does not export, an import that finds no
 module, and an import cycle are all errors. Exports stay out of the global
 environment; a file that exports cannot also `return` a value.
 
+A module may instead be its value, as in Lua: it ends in `return`, and
+`require` loads it by its dotted name (`data.thing` for
+`data/thing.lunar`). A require of a project module has the type of what the
+module returns, and a top-level `local X = require("...")` whose module
+returns a class names that class as a type anywhere in the file, as an
+imported class does: in class fields, parameters and returns, interfaces,
+type aliases, `extends` and generic arguments. As a value, X is still the
+class.
+
+```lunar fragment
+-- data/weapon_data.lunar
+class WeaponData
+    damage: number = 1
+end
+
+return WeaponData
+
+-- firearms.lunar
+local WeaponData = require("data.weapon_data")
+
+class Firearms
+    grip(w: WeaponData): number
+        return w.damage
+    end
+end
+
+return Firearms
+```
+
+The local's name need not be the class's: `local W =
+require("data.weapon_data")` makes `W` name `WeaponData`. A required module
+is checked before the module that requires it, and requires at the top
+level that form a cycle are an import cycle, as Lua cannot load them
+either. A require of a plain `.lua` file, of a name no module has, or with
+a name that is not a literal stays `any`.
+
 ## Declarations
 
 Declaration files (`*.d.lunar`) describe Lua the compiler did not produce:

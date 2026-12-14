@@ -260,6 +260,13 @@ to the others. Two ways to share a helper:
   script's calls against it. The engine still has to load rings.lua before
   the scripts that call it.
 
+A module that is its class, ending in `return WeaponData`, is what an
+engine that requires a script and checks the result is the class it was
+given needs. `local WeaponData = require("data.weapon_data")` at the top of
+another script then names the class as a type everywhere in that script,
+class members included, and the compiler checks the module first; a
+`require` of a plain `.lua` file stays untyped.
+
 ## Calling methods
 
 The checker decides whether a call needs Lua's `:` (an instance method) or `.`

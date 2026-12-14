@@ -1,0 +1,24 @@
+local Weapon
+
+Weapon = {}
+Weapon.__index = Weapon
+
+function Weapon.__init(self, name)
+    self.damage = 2
+    self.name = name
+    Weapon.made = Weapon.made + 1
+end
+function Weapon.new(...)
+    local self = setmetatable({}, Weapon)
+    Weapon.__init(self, ...)
+    return self
+end
+
+Weapon.made = 0
+
+function Weapon:hit(times)
+    return self.damage * times
+end
+
+
+return Weapon

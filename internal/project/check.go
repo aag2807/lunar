@@ -42,12 +42,32 @@ type Module struct {
 	parseDiags diag.List
 
 	imports []resolvedImport
+	// Returns is the type of what the module's chunk returns, and
+	// ReturnSym where it is defined, for the modules that require it.
+	Returns   types.Type
+	ReturnSym *types.Symbol
+	// requires are the modules its top-level `local X = require("name")`
+	// statements load, checked before it; requireUses every name a require
+	// in it looked up, with the module found, which its check depends on.
+	requires    []resolvedRequire
+	requireUses []requireUse
+}
+
+// requireUse is a name a require looked up and the path of the module it
+// found, "" for none.
+type requireUse struct {
+	name, path string
 }
 
 type resolvedImport struct {
 	node   *ast.ImportStatement
 	target *Module
 	err    error
+}
+
+type resolvedRequire struct {
+	tok    lexer.Token
+	target *Module
 }
 
 // Program is a checked project: its modules in dependency order.
@@ -189,6 +209,26 @@ func (p *Project) CheckReusing(prev *Program) (*Program, diag.List) {
 			}
 			m.imports = append(m.imports, ri)
 		}
+		// A top-level require of a project module is checked after it,
+		// so the module's value types the local; one of a plain Lua
+		// file, or of nothing, stays 'any'.
+		ownRequire := types.DeclaresRequire(statements)
+		for _, stmt := range statements {
+			if ownRequire {
+				break
+			}
+			_, name, tok, ok := types.TopLevelRequire(stmt)
+			if !ok {
+				continue
+			}
+			spec := strings.ReplaceAll(name, ".", "/")
+			if spec == "" || strings.HasPrefix(spec, "lunar/") || strings.HasPrefix(spec, "/") {
+				continue
+			}
+			if targetPath, err := p.resolve(path, spec); err == nil {
+				m.requires = append(m.requires, resolvedRequire{tok: tok, target: load(targetPath, false)})
+			}
+		}
 		return m
 	}
 	for _, src := range p.Sources {
@@ -221,14 +261,30 @@ func (p *Project) CheckReusing(prev *Program) (*Program, diag.List) {
 			}
 			return nil, fmt.Errorf("Cannot find module '%s'", node.Module)
 		})
+		m.requireUses = nil
+		checker.SetRequireResolver(func(name string) *types.ModuleInfo {
+			target := byName[name]
+			if target == nil {
+				m.requireUses = append(m.requireUses, requireUse{name: name})
+				return nil
+			}
+			m.requireUses = append(m.requireUses, requireUse{name: name, path: target.Path})
+			// Not checked yet: required from inside a function (no
+			// ordering) or on a cycle, which is reported already.
+			if target.Broken || !target.checked {
+				return nil
+			}
+			return &types.ModuleInfo{Path: target.Path, Returns: target.Returns, ReturnSym: target.ReturnSym}
+		})
 
 		// A module that does not parse is reported by its syntax errors
 		// alone; checking a half-built tree only produces noise, or worse.
 		if m.Broken {
 			continue
 		}
-		if pm := prev.module(m.Path); pm != nil && reusable(m, pm) {
+		if pm := prev.module(m.Path); pm != nil && reusable(m, pm, byName) {
 			m.Exports, m.Symbols, m.Index, m.Diags = pm.Exports, pm.Symbols, pm.Index, pm.Diags
+			m.Returns, m.ReturnSym, m.requireUses = pm.Returns, pm.ReturnSym, pm.requireUses
 			m.checked, m.reused = true, true
 			diags = append(diags, m.Diags...)
 			continue
@@ -272,9 +328,23 @@ func (prog *Program) module(path string) *Module {
 }
 
 // reusable says whether m, about to be checked, would come out the same as
-// pm did: the same text, checked cleanly before, and every import resolved
-// to the same module, itself reused.
-func reusable(m, pm *Module) bool {
+// pm did: the same text, checked cleanly before, every import resolved to
+// the same module, itself reused, and every name a require looked up
+// finding what it found then: no module still, or the same one, checked
+// already and reused.
+func reusable(m, pm *Module, byName map[string]*Module) bool {
+	for _, use := range pm.requireUses {
+		t := byName[use.name]
+		if t == nil {
+			if use.path != "" {
+				return false
+			}
+			continue
+		}
+		if t.Path != use.path || !t.checked || !t.reused {
+			return false
+		}
+	}
 	if pm.Source != m.Source || !pm.checked || pm.Broken || len(pm.imports) != len(m.imports) {
 		return false
 	}
@@ -307,6 +377,7 @@ func (p *Project) checkModule(m *Module, checker *types.Checker, declStatements 
 	diags = append(diags, moduleDiags(checker.Check(statements), m.Path)...)
 	m.Exports = checker.Exports()
 	m.Symbols = checker.ExportSymbols()
+	m.Returns, m.ReturnSym = checker.ModuleReturn()
 	m.Index = checker.Index()
 	if p.isDataFile(m.Rel) {
 		diags = append(diags, dataFileDiagnostics(m, checker)...)
@@ -394,18 +465,16 @@ func topoSort(modules []*Module) ([]*Module, diag.List) {
 			case unvisited:
 				visit(ri.target)
 			case visiting:
-				var names []string
-				for i := len(stack) - 1; i >= 0; i-- {
-					names = append([]string{stack[i].Rel}, names...)
-					if stack[i] == ri.target {
-						break
-					}
-				}
-				names = append(names, ri.target.Rel)
-				tok := ri.node.Token
-				diags = append(diags, diag.Diagnostic{File: tok.File, Line: tok.Line, Column: tok.Column,
-					EndLine: tok.EndLine, EndColumn: tok.EndColumn, Severity: diag.Error, Code: "import-cycle",
-					Message: "Import cycle: " + strings.Join(names, " → ")})
+				diags = append(diags, cycleDiag(stack, ri.target, ri.node.Token))
+			}
+		}
+		// Lua cannot load top-level requires that form a cycle either.
+		for _, rr := range m.requires {
+			switch state[rr.target] {
+			case unvisited:
+				visit(rr.target)
+			case visiting:
+				diags = append(diags, cycleDiag(stack, rr.target, rr.tok))
 			}
 		}
 		stack = stack[:len(stack)-1]
@@ -477,4 +546,20 @@ func ioDiag(path string, err error) diag.Diagnostic {
 		msg = fmt.Sprintf("cannot read %s: %v", path, pathErr.Err)
 	}
 	return diag.Diagnostic{File: path, Severity: diag.Error, Code: "io", Message: msg}
+}
+
+// cycleDiag reports the cycle that closes at tok, where the module on top
+// of stack reaches target again.
+func cycleDiag(stack []*Module, target *Module, tok lexer.Token) diag.Diagnostic {
+	var names []string
+	for i := len(stack) - 1; i >= 0; i-- {
+		names = append([]string{stack[i].Rel}, names...)
+		if stack[i] == target {
+			break
+		}
+	}
+	names = append(names, target.Rel)
+	return diag.Diagnostic{File: tok.File, Line: tok.Line, Column: tok.Column,
+		EndLine: tok.EndLine, EndColumn: tok.EndColumn, Severity: diag.Error, Code: "import-cycle",
+		Message: "Import cycle: " + strings.Join(names, " → ")}
 }

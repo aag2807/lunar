@@ -4,7 +4,7 @@
 // browsers and other JavaScript hosts. Build it with `make wasm`, load it
 // with Go's wasm_exec.js, and it defines a global `lunar`:
 //
-//	lunar.version                         // "2.2.0"
+//	lunar.version                         // "2.3.0"
 //	lunar.compile(src, {target, declarations, hostModules, modules})
 //	    // -> {ok, lua, lineMap, sourceMap, modules, diagnostics, ms, version, target}
 //	lunar.hover(src, offset)              // -> {text, start, end} or null

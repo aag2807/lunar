@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## 2.3.0 (2026-12-13)
+
+### Changed
+
+- A class a module returns is a checked type where it is required. After
+  `local Thing = require("data.thing")` at the top of a file, `Thing` names
+  the class in class fields, constructor and method signatures, interfaces,
+  type aliases, `extends` and generic arguments (it was "Unknown type
+  'Thing'" there), and everywhere else it is checked, where it was silently
+  `any`. Any `require("name")` of a project module has the type of what the
+  module returns; required modules are checked first, and top-level
+  requires that form a cycle are an `import-cycle` error. **Code that leaned
+  on a required class being `any` may now report type errors.** A class
+  called like a function (`Thing()`) is now written `Thing.new()`, as for
+  any class, and a method called with `.` on an instance (`t.grow(2)`) is
+  written with `:`; 2.2.0 wrote both as they stood, which failed at run
+  time. For the same reason `t.grow(t, 2)` is refused, as for any class.
+  Otherwise the Lua written is unchanged. Spec: docs/specs/required-class.md.
 
 ### Changed
 
